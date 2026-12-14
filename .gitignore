@@ -1,0 +1,5 @@
+# Source files from Lantmäteriet (several GB) and what is built from them.
+# Fetch and build your own: see README.md.
+data/
+out/
+__pycache__/

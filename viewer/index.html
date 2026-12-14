@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open-skyline</title>
+<!-- MapLibre GL JS, BSD-3-Clause -->
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.js"></script>
+<style>
+  html, body, #map { margin: 0; height: 100%; background: #141b27; }
+  #note {
+    position: absolute; left: 12px; top: 12px; max-width: 22rem; padding: 10px 12px;
+    font: 14px/1.4 system-ui, sans-serif; color: #e8eef5; background: rgba(20, 27, 39, 0.85);
+    border-radius: 8px;
+  }
+  #note:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="note"></div>
+<script>
+// Shows the buildings written by scripts/heights.py as blocks standing on the
+// ground model. Serve the repository root (python3 -m http.server) and open
+// /viewer/. Options in the address: ?area=uppsala (the folder under out/),
+// ?terrain=0 (flat ground).
+const options = new URLSearchParams(location.search);
+const area = options.get('area') || 'uppsala';
+const terrain = options.get('terrain') !== '0';
+const buildings = `../out/${area}/buildings.geojson`;
+
+// Mapterhorn serves Lantmäteriet's 1 m ground model (and other countries'
+// open ones) as ready-made terrain tiles. Bare ground: no houses, no trees.
+const GROUND = {
+  type: 'raster-dem',
+  tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'],
+  encoding: 'terrarium',
+  tileSize: 512,
+  maxzoom: 16,
+  attribution: 'Terrain: <a href="https://mapterhorn.com">Mapterhorn</a> (Markhöjdmodell ©Lantmäteriet)'
+};
+
+const map = new maplibregl.Map({
+  container: 'map',
+  center: [17.6336, 59.8581],
+  zoom: 15.2,
+  pitch: 60,
+  bearing: -30,
+  maxPitch: 80,
+  hash: true,
+  style: {
+    version: 8,
+    sources: {
+      buildings: {
+        type: 'geojson',
+        data: buildings,
+        attribution:
+          'Buildings and heights: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; Markhöjdmodell Nedladdning), processed, CC BY 4.0'
+      },
+      ...(terrain ? { ground: GROUND, shade: GROUND } : {})
+    },
+    ...(terrain ? { terrain: { source: 'ground', exaggeration: 1 } } : {}),
+    layers: [
+      { id: 'background', type: 'background', paint: { 'background-color': '#1a2230' } },
+      // The shape of the ground, so that hills read even without a photo on them.
+      ...(terrain
+        ? [{
+            id: 'shade',
+            type: 'hillshade',
+            source: 'shade',
+            paint: {
+              'hillshade-shadow-color': '#0b0f17',
+              'hillshade-highlight-color': '#3a4658',
+              'hillshade-accent-color': '#0b0f17',
+              'hillshade-exaggeration': 0.6
+            }
+          }]
+        : []),
+      {
+        id: 'buildings',
+        type: 'fill-extrusion',
+        source: 'buildings',
+        minzoom: 12,
+        paint: {
+          // Taller houses a shade lighter, so the skyline reads where blocks overlap.
+          'fill-extrusion-color': ['interpolate', ['linear'], ['get', 'height'], 3, '#465266', 30, '#8a99b0'],
+          'fill-extrusion-height': ['get', 'height'],
+          'fill-extrusion-base': 0,
+          'fill-extrusion-opacity': 0.95,
+          'fill-extrusion-vertical-gradient': true
+        }
+      }
+    ]
+  }
+});
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
+
+// The buildings file is built locally and is not part of the repository.
+fetch(buildings, { method: 'HEAD' }).then((r) => {
+  if (!r.ok) {
+    document.getElementById('note').textContent =
+      `out/${area}/buildings.geojson is missing. Fetch the data and run scripts/heights.py first, see the README.`;
+  }
+});
+
+// Start over the middle of whatever area the file holds, unless the address
+// already says where to look.
+if (!location.hash) {
+  fetch(buildings).then((r) => r.json()).then((data) => {
+    const bounds = new maplibregl.LngLatBounds();
+    for (let i = 0; i < data.features.length; i += 50) {
+      const g = data.features[i].geometry;
+      const ring = g.type === 'Polygon' ? g.coordinates[0] : g.coordinates[0][0];
+      bounds.extend(ring[0]);
+    }
+    map.jumpTo({ center: bounds.getCenter() });
+  }).catch(() => {});
+}
+</script>
+</body>
+</html>

@@ -1,2 +1,66 @@
 # open-skyline
-3D city maps you can spin around in the browser, built from open data: national lidar, building footprints, terrain and aerial imagery. Facades from street-level photos
+
+A 3D map of real cities that you can spin around in the browser, built only from open data. MIT-licensed code, no proprietary 3D tiles.
+
+Sweden is the first country. The method works wherever a country publishes airborne lidar and building footprints.
+
+## Method
+
+A city is built in layers, each from a different open source:
+
+| Layer | Source | How | Status |
+| --- | --- | --- | --- |
+| Ground | National terrain model | Served as terrain tiles by [Mapterhorn](https://mapterhorn.com) | Works |
+| Buildings | Footprints + airborne lidar | One measured height per footprint, drawn as a block | Works |
+| Ground image | Aerial orthophoto | Draped over the terrain | Fetched, not drawn yet |
+| Facades | Street-level photos, for example [Panoramax](https://panoramax.fr) | Photogrammetry or Gaussian splatting along streets | Not built |
+
+### Building heights from lidar
+
+Open national lidar is sparse, typically one to two points per square metre. That is enough for a reliable height per house, not for the shape of its roof. So each footprint gets one number:
+
+1. Shrink the footprint by 0.5 m, to leave out points on walls, neighbouring roofs and trees at the eaves.
+2. Keep the lidar points inside it, minus noise, ground and water, and only the last return of each pulse. A pulse through an overhanging tree ends on the roof.
+3. Subtract the terrain model from each point to get its height above ground.
+4. Take the 70th percentile: above the eaves, below chimneys and masts. The Dutch [3DBAG](https://3dbag.nl) uses the same convention.
+
+A building with fewer than five roof points (newer than the scan, or very small) gets a typical height and `"measured": false`.
+
+Central Uppsala: 23,718 of 28,417 buildings measured, in under a minute. The cathedral towers come out at 100 m and the nave at 29 m.
+
+### Facades from street-level photos
+
+Aerial data sees roofs, not walls. Street-level photos see walls, not roofs. Panoramax is an open, federated archive of such photos, often 360° sequences, and Uppsala alone has over 100,000 of them.
+
+The plan is to reconstruct facades from overlapping sequences and attach them to the lidar blocks. This is not built. Expect facades only along photographed streets, and nothing for courtyards.
+
+## Quick start (Sweden)
+
+You need Python 3, Docker and a free [Geotorget](https://geotorget.lantmateriet.se/) account that has ordered four free products: Byggnad Nedladdning vektor, Laserdata Nedladdning skog, Markhöjdmodell Nedladdning, Ortofoto Nedladdning.
+
+```sh
+python3 scripts/fetch_sweden.py                 # list what would be fetched, no account needed
+python3 scripts/fetch_sweden.py --download      # asks for the account; 7.6 GB for central Uppsala
+
+docker build -t open-skyline .
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/heights.py
+
+python3 -m http.server                          # then open http://localhost:8000/viewer/
+```
+
+Another area: `--area name --bbox west,south,east,north` (WGS84) for the fetch, the same `--area` for `heights.py`, and `?area=name` in the viewer's address. Add `--only buildings laser ground` to skip the 5.8 GB orthophoto.
+
+## Adding a country
+
+A country needs a fetch script that delivers three things to `data/<area>/`: building footprints, lidar tiles and a terrain model. `scripts/fetch_sweden.py` is the template. `scripts/heights.py` still reads Swedish field names and lidar classes, and has to be generalised for the second country.
+
+## Licences
+
+- **Code:** MIT, see [LICENSE](LICENSE). All libraries are permissive: MapLibre GL JS, numpy, rasterio and shapely (BSD-3-Clause), laspy (BSD-2-Clause), lazrs, pyogrio and pyproj (MIT).
+- **Swedish data:** CC BY 4.0, ©Lantmäteriet. Not included in this repository. Anything you publish from it must name the product, "©Lantmäteriet", that it is processed, and the licence. The viewer does this.
+- **Personal data:** Lantmäteriet states that the lidar and building data can contain personal data, and that whoever fetches it is responsible under GDPR. `heights.py` writes no identifiers from the source.
+- **Panoramax photos:** mostly CC BY-SA 4.0. A model built from them is likely share-alike too, so keep it apart from the CC BY layers.
+
+## Related projects
+
+[ground-raiser](https://github.com/StephenShort/ground-raiser) and [Exeter-3D-City-Model](https://github.com/petersolan/Exeter-3D-City-Model) do the building step for England. [3DBAG](https://3dbag.nl) does it for the Netherlands, with roof shapes from denser lidar.
