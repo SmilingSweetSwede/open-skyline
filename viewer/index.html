@@ -24,7 +24,7 @@
 // Shows the buildings written by scripts/heights.py as blocks standing on the
 // ground model. Serve the repository root (python3 -m http.server) and open
 // /viewer/. Options in the address: ?area=uppsala (the folder under out/),
-// ?terrain=0 (flat ground).
+// ?terrain=0 (flat ground), ?ortho=0 (no aerial photo).
 const options = new URLSearchParams(location.search);
 const area = options.get('area') || 'uppsala';
 const terrain = options.get('terrain') !== '0';
@@ -95,6 +95,29 @@ const map = new maplibregl.Map({
   }
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
+
+// The aerial photo, if scripts/ortho.py has cut it into tiles: draped over the
+// ground, under the buildings. On a photo the blocks turn light and the
+// hillshade steps aside, so the two do not darken the picture twice.
+const orthoFolder = `../out/${area}/ortho/`;
+map.on('load', () => {
+  fetch(orthoFolder + 'tiles.json').then((r) => (r.ok ? r.json() : null)).then((info) => {
+    if (!info || options.get('ortho') === '0') return;
+    map.addSource('ortho', {
+      type: 'raster',
+      tiles: [new URL(orthoFolder + info.tiles, location.href).href.replace(/%7B/g, '{').replace(/%7D/g, '}')],
+      tileSize: info.tileSize,
+      minzoom: info.minzoom,
+      maxzoom: info.maxzoom,
+      bounds: info.bounds,
+      attribution: info.attribution
+    });
+    map.addLayer({ id: 'ortho', type: 'raster', source: 'ortho', paint: { 'raster-fade-duration': 100 } }, 'buildings');
+    if (map.getLayer('shade')) map.setLayoutProperty('shade', 'visibility', 'none');
+    map.setPaintProperty('buildings', 'fill-extrusion-color',
+      ['interpolate', ['linear'], ['get', 'height'], 3, '#e8e4dc', 30, '#f7f5f0']);
+  }).catch(() => {});
+});
 
 // The buildings file is built locally and is not part of the repository.
 fetch(buildings, { method: 'HEAD' }).then((r) => {

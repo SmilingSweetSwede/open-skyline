@@ -12,7 +12,7 @@ A city is built in layers, each from a different open source:
 | --- | --- | --- | --- |
 | Ground | National terrain model | Served as terrain tiles by [Mapterhorn](https://mapterhorn.com) | Works |
 | Buildings | Footprints + airborne lidar | One measured height per footprint, drawn as a block | Works |
-| Ground image | Aerial orthophoto | Draped over the terrain | Fetched, not drawn yet |
+| Ground image | Aerial orthophoto | Cut into map tiles and draped over the terrain | Works |
 | Facades | Street-level photos, for example [Panoramax](https://panoramax.fr) | Photogrammetry or Gaussian splatting along streets | Not built |
 
 ### Building heights from lidar
@@ -44,11 +44,12 @@ python3 scripts/fetch_sweden.py --download      # asks for the account; 7.6 GB f
 
 docker build -t open-skyline .
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/heights.py
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/ortho.py
 
 python3 -m http.server                          # then open http://localhost:8000/viewer/
 ```
 
-Another area: `--area name --bbox west,south,east,north` (WGS84) for the fetch, the same `--area` for `heights.py`, and `?area=name` in the viewer's address. Add `--only buildings laser ground` to skip the 5.8 GB orthophoto.
+Another area: `--area name --bbox west,south,east,north` (WGS84) for the fetch, the same `--area` for `heights.py`, and `?area=name` in the viewer's address. Add `--only buildings laser ground` to skip the 5.8 GB orthophoto; the viewer then shows the blocks on shaded ground.
 
 ## Adding a country
 
