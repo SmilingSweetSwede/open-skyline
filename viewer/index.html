@@ -24,33 +24,65 @@
 // Shows the buildings written by scripts/heights.py as blocks standing on the
 // ground model. Serve the repository root (python3 -m http.server) and open
 // /viewer/. Options in the address: ?area=uppsala (the folder under out/),
-// ?terrain=0 (flat ground), ?ortho=0 (no aerial photo), ?roofs=0 (plain blocks).
-const options = new URLSearchParams(location.search);
-const area = options.get('area') || 'uppsala';
-const terrain = options.get('terrain') !== '0';
-const buildings = `../out/${area}/buildings.geojson`;
-
-// Mapterhorn serves Lantmäteriet's 1 m ground model (and other countries'
-// open ones) as ready-made terrain tiles. Bare ground: no houses, no trees.
-const GROUND = {
-  type: 'raster-dem',
-  tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'],
-  encoding: 'terrarium',
-  tileSize: 512,
-  maxzoom: 16,
-  attribution: 'Terrain: <a href="https://mapterhorn.com">Mapterhorn</a> (Markhöjdmodell ©Lantmäteriet)'
-};
-
-// Metres. Thin enough not to read as a slab, thick enough not to flicker
-// against the top of the block under it.
-const ROOF_THICKNESS = 0.3;
-
+// ?terrain=0 (flat ground), ?ortho=0 (no aerial photo), ?roofs=0 (plain blocks),
+// ?surface=1 (no blocks: houses and trees as part of the ground, see below).
 // A file's date as an ending for its address, so that a new file gets a new
 // address and the browser's stored copy of the old one is not used.
 function version(response) {
   const changed = Date.parse(response.headers.get('last-modified') || '');
   return changed ? `?v=${changed / 1000}` : '';
 }
+
+const options = new URLSearchParams(location.search);
+const area = options.get('area') || 'uppsala';
+const terrain = options.get('terrain') !== '0';
+const buildings = `../out/${area}/buildings.geojson`;
+
+// Two ways to show a city from the same laser scan:
+//   blocks   each house a block with one measured height, on bare ground
+//   surface  the ground itself raised to the highest thing the laser hit, so
+//            houses, trees and bridges are all hills under the aerial photo
+// The surface needs no footprints and shows everything, but has no walls.
+const surface = terrain && options.get('surface') === '1';
+
+// Mapterhorn serves Lantmäteriet's 1 m ground model (and other countries'
+// open ones) as ready-made terrain tiles. Bare ground: no houses, no trees.
+const MAPTERHORN = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
+
+// In surface mode the terrain comes from scripts/surface.py where it has
+// written a tile, and from Mapterhorn everywhere else. Both are 512 pixel
+// Terrarium tiles, so they can be mixed tile by tile.
+const surfaceFolder = `../out/${area}/surface/`;
+const surfaceInfo = surface
+  ? fetch(surfaceFolder + 'tiles.json', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json().then((info) => ({ ...info, version: version(r) })) : null))
+      .catch(() => null)
+  : null;
+maplibregl.addProtocol('skyline', async (request, abort) => {
+  const [z, x, y] = request.url.replace('skyline://', '').split('/');
+  const info = await surfaceInfo;
+  if (info && +z >= info.minzoom && +z <= info.maxzoom) {
+    const own = await fetch(`${surfaceFolder}${z}/${x}/${y}.webp${info.version}`, { signal: abort.signal });
+    if (own.ok) return { data: await own.arrayBuffer() };
+  }
+  const bare = await fetch(MAPTERHORN.replace('{z}', z).replace('{x}', x).replace('{y}', y), { signal: abort.signal });
+  if (!bare.ok) throw new Error(`No terrain tile ${z}/${x}/${y}`);
+  return { data: await bare.arrayBuffer() };
+});
+
+const GROUND = {
+  type: 'raster-dem',
+  tiles: [surface ? 'skyline://{z}/{x}/{y}' : MAPTERHORN],
+  encoding: 'terrarium',
+  tileSize: 512,
+  maxzoom: 16,
+  attribution: 'Terrain: <a href="https://mapterhorn.com">Mapterhorn</a> (Markhöjdmodell ©Lantmäteriet)' +
+    (surface ? ' | Surface model: ©Lantmäteriet (Laserdata Nedladdning, skog), processed, CC BY 4.0' : '')
+};
+
+// Metres. Thin enough not to read as a slab, thick enough not to flicker
+// against the top of the block under it.
+const ROOF_THICKNESS = 0.3;
 
 const map = new maplibregl.Map({
   container: 'map',
@@ -124,6 +156,14 @@ const map = new maplibregl.Map({
   }
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
+// On the surface the houses are already in the ground: blocks on top of
+// them would stand twice as high.
+if (surface) {
+  map.on('load', () => {
+    map.setLayoutProperty('buildings', 'visibility', 'none');
+    map.setLayoutProperty('roofs', 'visibility', 'none');
+  });
+}
 if (options.get('roofs') === '0') map.on('load', () => map.setLayoutProperty('roofs', 'visibility', 'none'));
 
 // The aerial photo, if scripts/ortho.py has cut it into tiles: draped over the

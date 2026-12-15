@@ -14,6 +14,7 @@ A city is built in layers, each from a different open source:
 | Buildings | Footprints + airborne lidar | One measured height per footprint, drawn as a block | Works |
 | Ground image | Aerial orthophoto | Cut into map tiles and draped over the terrain | Works |
 | Roof colours | Aerial orthophoto | Median colour of the photo inside each footprint, painted on top of the block | Works |
+| Surface (alternative) | Airborne lidar alone | Highest laser point per square metre as terrain, photo draped over it. No footprints needed | Works, walls look melted |
 | Facades | Street-level photos, for example [Panoramax](https://panoramax.fr) | Photogrammetry or Gaussian splatting along streets | Not built |
 
 ### Building heights from lidar
@@ -35,6 +36,12 @@ Blocks of one colour look pasted onto an aerial photo. The photo already shows e
 
 The orthophoto is corrected for the ground, not for buildings, so a tall building leans in the picture and its roof lies beside its footprint. A high-rise can get the wrong colour.
 
+### The surface model, without footprints
+
+The same scan can be used without any footprints: every square metre gets the height of the highest thing the laser hit, and that surface is shown as terrain under the aerial photo. Houses, trees and bridges all appear at once, roofs with their real shape and their real picture.
+
+The price is walls. A height map holds one height per spot, so a house becomes a steep hill with the photo smeared down its sides, and trees become spikes. Open the viewer with `?surface=1` to compare it with the blocks.
+
 ### Facades from street-level photos
 
 Aerial data sees roofs, not walls. Street-level photos see walls, not roofs. Panoramax is an open, federated archive of such photos, often 360° sequences, and Uppsala alone has over 100,000 of them.
@@ -53,6 +60,7 @@ docker build -t open-skyline .
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/heights.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/ortho.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofs.py
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/surface.py   # optional, for ?surface=1
 
 python3 -m http.server                          # then open http://localhost:8000/viewer/
 ```
