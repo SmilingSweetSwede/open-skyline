@@ -16,7 +16,7 @@ A city is built in layers, each from a different open source:
 | Roof colours | Aerial orthophoto | Median colour of the photo inside each footprint, painted on top of the block | Works |
 | Surface (alternative) | Airborne lidar, footprints if present | Highest laser point per square metre as terrain, photo draped over it. Footprints sharpen the walls | Works, walls steep but not straight |
 | 3D model | Airborne lidar + footprints + orthophoto | A mesh with straight walls on the footprints, the photo on roofs and ground, as 3D Tiles for CesiumJS | Prototype |
-| Facades | Street-level photos, for example [Panoramax](https://panoramax.fr) | Photogrammetry or Gaussian splatting along streets | Not built |
+| Facades | Street-level photos, for example [Panoramax](https://panoramax.fr) | Each wall of the 3D model looked up in the 360° photo that sees it best | First test, one street |
 
 ### Building heights from lidar
 
@@ -57,7 +57,9 @@ Six square kilometres of central Uppsala: 510 squares in 40 seconds, 330 MB, of 
 
 Aerial data sees roofs, not walls. Street-level photos see walls, not roofs. Panoramax is an open, federated archive of such photos, often 360° sequences, and Uppsala alone has over 100,000 of them.
 
-The plan is to reconstruct facades from overlapping sequences and attach them to the lidar blocks. This is not built. Expect facades only along photographed streets, and nothing for courtyards.
+The 3D model already knows where every wall stands, so the photos only have to supply the picture. `scripts/facades.py` cuts each wall into pieces, picks for each the photo that sees it best (close, straight in front, nothing in between), and looks every point of the wall up in that 360° picture by its compass bearing and its angle above the horizon. Nothing is matched or adjusted yet.
+
+A first test on one street in Uppsala, one bike ride of 74 photos: 203 pieces of wall got a picture, in 0.6 MB. Where the photo's position is right, windows and doors land on the wall. Where it is a few metres off, the wall shows sky, a tree or the house next door. The same pieces in one median colour each (`?facades=colour`) are the fallback. Expect facades only along photographed streets, and nothing for courtyards. Reconstructing shape from the photos (photogrammetry, Gaussian splatting) is not built.
 
 ## Quick start (Sweden)
 
@@ -74,6 +76,7 @@ docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/surface.py   # optional, for ?surface=1
 
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/mesh.py --bbox 17.615,59.850,17.652,59.867   # optional, for viewer/cesium.html
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/facades.py --bbox 17.630,59.856,17.640,59.860   # optional, facades from Panoramax
 
 python3 -m http.server                          # then open http://localhost:8000/viewer/
 ```

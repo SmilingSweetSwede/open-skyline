@@ -22,12 +22,13 @@
 <div id="map"></div>
 <div id="note"></div>
 <div id="credit">3D model: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog;
-  Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0</div>
+  Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0<span id="facade-credit"></span></div>
 <script>
 // Shows the 3D model written by scripts/mesh.py: a mesh with straight walls
 // and the aerial photo on roofs and ground, as 3D Tiles. Serve the repository
 // root (python3 -m http.server) and open /viewer/cesium.html.
-// Option in the address: ?area=uppsala (the folder under out/).
+// Options in the address: ?area=uppsala (the folder under out/),
+// ?facades=colour (walls in one colour each) or ?facades=0 (none).
 //
 // Nothing is fetched from Cesium ion: no account, no token, no globe imagery.
 // The model is the whole picture, on a plain dark globe.
@@ -76,6 +77,18 @@ Cesium.Cesium3DTileset.fromUrl(tileset).then((model) => {
   viewer.camera.lookAt(middle, new Cesium.HeadingPitchRange(
     Cesium.Math.toRadians(heading), Cesium.Math.toRadians(pitch), range));
   viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);  // free the camera again
+}).then(() => {
+  // The facades from scripts/facades.py, if any: street-level photos laid on
+  // the walls they show. A layer of its own, with its own licence, and its
+  // makers named from what the tileset itself says.
+  const choice = new URLSearchParams(location.search).get('facades');
+  if (choice === '0') return;
+  const facades = `../out/${area}/${choice === 'colour' ? 'facades-colour' : 'facades'}/tileset.json`;
+  return fetch(facades, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((info) => {
+    if (!info) return;
+    document.getElementById('facade-credit').textContent = ' | ' + info.asset.copyright;
+    return Cesium.Cesium3DTileset.fromUrl(facades).then((layer) => viewer.scene.primitives.add(layer));
+  }).catch(() => {});
 }).catch(() => {
   document.getElementById('note').textContent =
     `out/${area}/tiles3d/tileset.json is missing. Run scripts/mesh.py first, see the README.`;
