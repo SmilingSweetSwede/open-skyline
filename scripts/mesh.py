@@ -25,10 +25,16 @@ squares at three levels of detail, so a viewer fetches coarse squares far
 away and fine ones close by. Each square is one glTF file (.glb) with its
 piece of the photo inside. CesiumJS, deck.gl and three.js can all show it.
 
-  level  square   grid   photo
-  0      1024 m   4 m    1 m per pixel
-  1       512 m   2 m    0.5 m per pixel
-  2       256 m   1 m    0.2 m per pixel
+  level  square   grid   photo             houses
+  0      1024 m   8 m    2 m per pixel     part of the ground, as in surface.py
+  1       512 m   4 m    1 m per pixel     roofs and walls, outlines simplified
+  2       256 m   2 m    0.5 m per pixel   roofs and walls
+  3       128 m   1 m    0.2 m per pixel   roofs and walls
+
+The files are kept small, since a viewer shows nothing until the first ones
+have arrived: positions are stored as 16-bit steps of a centimetre or two
+within each square (KHR_mesh_quantization), and the coarsest level is a bare
+height grid.
 
 Positions are metres east, north and up from the middle of the area, and the
 tileset places that point on the globe. Heights are RH2000 used as they are,
@@ -76,20 +82,22 @@ REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "data"
 OUT = REPO / "out"
 
-# Square side, grid step and photo pixel in metres, and the error in metres a
-# viewer may accept before it fetches the level below. Coarsest first.
+# Square side, grid step and photo pixel in metres, the error in metres a
+# viewer may accept before it fetches the level below, and whether houses are
+# built on their own or left as bumps in the ground. Coarsest first.
 LEVELS = [
-    (1024.0, 4.0, 1.0, 16.0),
-    (512.0, 2.0, 0.5, 8.0),
-    (256.0, 1.0, 0.2, 0.0),
+    (1024.0, 8.0, 2.0, 32.0, False),
+    (512.0, 4.0, 1.0, 16.0, True),
+    (256.0, 2.0, 0.5, 8.0, True),
+    (128.0, 1.0, 0.2, 0.0, True),
 ]
-ROOT_ERROR = 64.0
+ROOT_ERROR = 128.0
 WALL_COLOUR = [0.80, 0.77, 0.71, 1.0]
 WALL_FOOT = 1.0      # metres a wall continues below the ground, so no gap shows on a slope
 A, F = 6378137.0, 1 / 298.257223563  # the WGS84 ellipsoid
 
 # Filled in by main() and read by the worker processes, which are forks of it.
-ROOF = REST = GROUND = TRANSFORM = CRS = TO_LONLAT = ORIGIN = AXES = TREE = FOLDER = None
+ROOF = REST = WHOLE = GROUND = TRANSFORM = CRS = TO_LONLAT = ORIGIN = AXES = TREE = FOLDER = None
 FOOTPRINTS = HEIGHTS = POINTS = PHOTOS = None
 
 
@@ -126,6 +134,10 @@ def building(index, step):
     """One house: its roof as corners and triangles, its walls as four-cornered faces."""
     roof_points, wall_points, wall_normals = [], [], []
     for polygon in polygons(FOOTPRINTS[index]):
+        if step > 1:
+            polygon = polygon.simplify(step / 8)  # far away, a straighter outline will do
+            if polygon.is_empty or polygon.geom_type != "Polygon":
+                continue
         polygon = orient(polygon.segmentize(step), 1.0)
         edge = shapely.get_coordinates(polygon)
         west, south, east, north = polygon.bounds
@@ -201,41 +213,71 @@ def photo(west, south, east, north, pixel):
 
 
 def glb(surface, uv, surface_index, walls, normals, wall_index, image):
-    """One glTF file: the photographed surface and the plain walls."""
+    """
+    One glTF file: the photographed surface and the plain walls. Positions are
+    whole steps between the file's lowest and highest corner, 65535 each way.
+    """
     chunks, views, accessors = [], [], []
+    both = np.vstack([surface, walls]) if len(walls) else surface
+    low = both.min(axis=0).astype(np.float64)
+    scale = np.maximum(both.max(axis=0) - low, 1e-3) / 65535
 
-    def add(array, component, kind, target=None, bounds=False):
+    def add(array, component, kind, target=None, bounds=False, normalized=False, stride=None):
         data = array.tobytes()
         offset = sum(len(c) for c in chunks)
         chunks.append(data + b"\0" * (-len(data) % 4))
         view = {"buffer": 0, "byteOffset": offset, "byteLength": len(data)}
         if target:
             view["target"] = target
+        if stride:
+            view["byteStride"] = stride
         views.append(view)
         accessor = {"bufferView": len(views) - 1, "componentType": component, "count": len(array), "type": kind}
+        if normalized:
+            accessor["normalized"] = True
         if bounds:
-            accessor["min"] = [float(v) for v in array.min(axis=0)]
-            accessor["max"] = [float(v) for v in array.max(axis=0)]
+            accessor["min"] = [int(v) for v in array[:, :3].min(axis=0)]
+            accessor["max"] = [int(v) for v in array[:, :3].max(axis=0)]
         accessors.append(accessor)
         return len(accessors) - 1
+
+    def positions(points):
+        steps = np.zeros((len(points), 4), np.uint16)  # the fourth fills each corner out to eight bytes
+        steps[:, :3] = np.rint((points - low) / scale)
+        return add(steps, 5123, "VEC3", 34962, bounds=True, stride=8)
+
+    def numbers(index, count):
+        if count <= 65535:
+            return add(index.astype(np.uint16), 5123, "SCALAR", 34963)
+        return add(index.astype(np.uint32), 5125, "SCALAR", 34963)
 
     seen = {"KHR_materials_unlit": {}}
     materials = [{"doubleSided": True, "extensions": seen,
                   "pbrMetallicRoughness": {"metallicFactor": 0, "roughnessFactor": 1}}]
+    used = ["KHR_materials_unlit", "KHR_mesh_quantization"]
     document = {"asset": {"version": "2.0", "generator": "open-skyline",
                           "copyright": "©Lantmäteriet, processed, CC BY 4.0"},
-                "extensionsUsed": ["KHR_materials_unlit"]}
+                "extensionsUsed": used, "extensionsRequired": ["KHR_mesh_quantization"]}
     primitives = [{
-        "attributes": {"POSITION": add(surface, 5126, "VEC3", 34962, True), "TEXCOORD_0": add(uv, 5126, "VEC2", 34962)},
-        "indices": add(surface_index, 5125, "SCALAR", 34963),
+        "attributes": {
+            "POSITION": positions(surface),
+            "TEXCOORD_0": add(np.rint(np.clip(uv, 0, 1) * 65535).astype(np.uint16), 5123, "VEC2", 34962,
+                              normalized=True, stride=4),
+        },
+        "indices": numbers(surface_index, len(surface)),
         "material": 0,
     }]
     if len(walls):
         materials.append({"doubleSided": True, "pbrMetallicRoughness": {
             "baseColorFactor": WALL_COLOUR, "metallicFactor": 0, "roughnessFactor": 1}})
+        facing = np.zeros((len(normals), 4), np.int8)
+        facing[:, :3] = np.rint(normals * 127)
         primitives.append({
-            "attributes": {"POSITION": add(walls, 5126, "VEC3", 34962, True), "NORMAL": add(normals, 5126, "VEC3", 34962)},
-            "indices": add(wall_index, 5125, "SCALAR", 34963),
+            "attributes": {
+                "POSITION": positions(walls),
+                "NORMAL": add(facing, 5120, "VEC3", 34962, normalized=True, stride=4),
+            },
+            "indices": numbers(wall_index, len(walls)),
             "material": 1,
         })
     if image:
@@ -251,7 +293,8 @@ def glb(surface, uv, surface_index, walls, normals, wall_index, image):
 
     binary = b"".join(chunks)
     document.update({
-        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "translation": [float(v) for v in low], "scale": [float(v) for v in scale]}],
         "meshes": [{"primitives": primitives}], "materials": materials,
         "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(binary)}],
     })
@@ -269,14 +312,14 @@ def y_up(points):
 
 def square(level, west, south):
     """One square of the model and all finer squares inside it, as a tileset entry."""
-    side, step, pixel, error = LEVELS[level]
+    side, step, pixel, error, houses = LEVELS[level]
     east, north = west + side, south + side
 
     xs = np.arange(west, east + step / 2, step)
     ys = np.arange(south, north + step / 2, step)
     gx, gy = np.meshgrid(xs, ys)
     row, col = cell_of(gx.ravel(), gy.ravel())
-    gz = REST[row, col]
+    gz = (REST if houses else WHOLE)[row, col]
     if not np.isfinite(gz).any():
         return None
     gz = np.where(np.isfinite(gz), gz, np.nanmin(gz))
@@ -289,7 +332,7 @@ def square(level, west, south):
 
     wall_points, wall_normals = [], []
     box = shapely.box(west, south, east, north)
-    for i in TREE.query(box):
+    for i in (TREE.query(box) if houses else []):
         # A house belongs to the square its inner point is in, whole.
         if not (west <= POINTS[i, 0] < east and south <= POINTS[i, 1] < north):
             continue
@@ -319,8 +362,8 @@ def square(level, west, south):
     target = FOLDER / name
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(glb(
-        y_up(surface), uv, np.concatenate(index).astype(np.uint32),
-        y_up(walls), y_up(normals), wall_index.astype(np.uint32),
+        y_up(surface), uv, np.concatenate(index),
+        y_up(walls), y_up(normals), wall_index,
         photo(west, south, east, north, pixel),
     ))
 
@@ -359,7 +402,7 @@ def entry(tile):
 
 
 def main():
-    global ROOF, REST, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
+    global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
     global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
@@ -384,6 +427,7 @@ def main():
     FOOTPRINTS, properties = read_footprints(buildings, CRS)
     HEIGHTS = [float(q["height"]) for q in properties]
     ROOF, REST = roofs_and_rest(surface, TRANSFORM, GROUND, FOOTPRINTS)
+    WHOLE = np.where(np.isnan(surface), GROUND, surface)
     POINTS = shapely.get_coordinates(shapely.point_on_surface(FOOTPRINTS))
     TREE = shapely.STRtree(FOOTPRINTS)
 

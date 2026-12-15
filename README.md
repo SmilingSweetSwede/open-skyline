@@ -49,9 +49,9 @@ Footprints help where they exist. `surface.py` then sharpens the surface along e
 
 A map engine's terrain cannot stand a wall straight. A mesh of triangles can. `scripts/mesh.py` builds one from the same sources: the ground and trees as a grid over the surface model, each roof as triangles that follow the laser heights inside its footprint, and a straight wall along every footprint edge. The photo is laid on ground and roofs. Walls are one plain colour, since no source here sees them.
 
-The result is [3D Tiles](https://www.ogc.org/standards/3dtiles/), the open standard for large 3D models: squares of 1024, 512 and 256 m at three levels of detail, each one glTF file. `viewer/cesium.html` shows it with [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0), without a Cesium ion account. The same files can be shown with deck.gl or three.js.
+The result is [3D Tiles](https://www.ogc.org/standards/3dtiles/), the open standard for large 3D models: squares of 1024 down to 128 m at four levels of detail, each one glTF file. `viewer/cesium.html` shows it with [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0), without a Cesium ion account. The same files can be shown with deck.gl or three.js.
 
-Six square kilometres of central Uppsala: 126 squares in 40 seconds, 730 MB. The files are not compressed yet, eaves are jagged where the laser is sparse, and trees are still spikes.
+Six square kilometres of central Uppsala: 510 squares in 40 seconds, 330 MB, of which 3 MB is the overview a viewer needs before it shows anything. Positions are stored as 16-bit steps, with no further compression yet. Eaves are jagged where the laser is sparse, and trees are still spikes.
 
 ### Facades from street-level photos
 
