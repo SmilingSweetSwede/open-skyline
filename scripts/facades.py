@@ -28,10 +28,20 @@ wall. So every photo is first fitted to the model by its skyline:
   - From the surface model (scripts/surface.py), the skyline a camera would
     see from any spot is known too: the steepest angle up to a roof or a
     treetop in each direction.
-  - The position (within FIT_REACH metres) and direction (within FIT_TURN
-    degrees) at which the two agree best is taken as the photo's real one.
+  - The photos of one ride are fitted together, not one by one. They were
+    taken in a row by the same camera, so they are wrong in the same way:
+    the position lags along the ride, sits a little to one side, and the
+    compass is off by the same angle. One such correction is found for the
+    whole ride, the one at which all its skylines agree best with the model.
+  - Each photo may then differ a little from that, but only as far as the
+    photos just before and after it agree: GPS drifts slowly, it does not
+    jump. Fitted one by one, two neighbours can land at different distances
+    from the same wall, and their pictures of it differ in size.
 
-Trees, cars and people still end up on the walls.
+A wall is shown from one photo as far as possible, since every change of
+photo along a wall is a seam. Where the model's wall reaches above the real
+eaves the photo shows sky, and the picture is cut there. Trees, cars and
+people still end up on the walls.
 
 Two sets are written, to compare: the photos themselves, and each piece in
 the one median colour of its photo, which survives a position that is off.
@@ -84,21 +94,25 @@ CATALOGUE = "https://api.panoramax.xyz/api/search"
 AGENT = "open-skyline (https://github.com/smilingsweetswede/open-skyline)"
 LICENCES = ("CC-BY-SA-4.0", "CC-BY-4.0")
 
-PIECE = 8.0           # metres: the longest stretch of wall shown from one photo
+PIECE = 25.0          # metres: the longest stretch of wall shown from one photo. Long, since
+                      # every change of photo along a wall is a seam that never quite joins
 NEAR, FAR = 3.0, 30.0 # metres between camera and wall
-BEST = 10.0           # metres: the distance a wall is best seen from
+BEST = 15.0           # metres: the distance a wall is best seen from
 FLATTEST = 0.45       # cosine of the angle off straight-in-front beyond which a photo is not used
 CAMERA_HEIGHT = 2.0   # metres above ground: a camera on a helmet or a pole on a bike
 PIXELS = 4            # per metre of wall: enough to read windows and doors, and light to load
 OUTSIDE = 0.3         # metres the picture hangs in front of the model's own wall
 ATLAS = 1024          # pixels: side of the sheet the pieces' pictures are gathered on
 
-FIT_REACH = 8.0       # metres a photo's position may be moved
+FIT_ALONG = 12.0      # metres a ride's positions may be moved along its own direction
+FIT_ACROSS = 6.0      # metres they may be moved sideways
 FIT_TURN = 20.0       # degrees its direction may be turned
+FIT_LOCAL = (3.0, 3.0, 5.0)  # how far one photo may differ from its ride: along, across, turn
+FIT_WINDOW = 3        # photos before and after that a photo's own correction is shared with
+FIT_FEWEST = 5        # photos a ride needs to be fitted at all
 FIT_BINS = 720        # directions round the horizon the skylines are compared in
 FIT_FAR = 80.0        # metres: how far a roof or tree is looked for
 FIT_CAP = 8.0         # degrees: a direction counts for no more than this, so one tree cannot decide
-FIT_GAIN = 0.3        # degrees the fit must improve by before the photo is moved at all
 
 
 def get(url):
@@ -130,6 +144,7 @@ def find_photos(bbox, sequence):
             "id": item["id"], "lon": item["geometry"]["coordinates"][0], "lat": item["geometry"]["coordinates"][1],
             "azimuth": float(p["view:azimuth"]), "url": item["assets"]["sd"]["href"],
             "licence": p["license"], "by": names[-1] if names else "unknown",
+            "ride": item["collection"], "time": p.get("datetime") or "",
         })
     return photos
 
@@ -144,13 +159,18 @@ def picture(photo, folder):
         return src.read([1, 2, 3])
 
 
+def is_sky(image):
+    """Which pixels are sky: clearly blue, or as bright as cloud and sun."""
+    red, green, blue = image.astype(np.int16)
+    return ((blue > red + 10) & (blue > green - 5) & (blue > 90)) | ((red > 215) & (green > 215) & (blue > 215))
+
+
 def photo_skyline(image):
     """
     Where the sky ends in a 360° picture: for each direction round the
     horizon, counted from the picture's left edge, the angle above the horizon.
     """
-    red, green, blue = image.astype(np.int16)
-    sky = ((blue > red + 10) & (blue > green - 5) & (blue > 90)) | ((red > 215) & (green > 215) & (blue > 215))
+    sky = is_sky(image)
     high = image.shape[1]
     solid = np.cumsum(~sky[:high // 2], axis=0)
     run = solid[6:] - solid[:-6]            # six rows down from each row: how many are not sky
@@ -176,34 +196,67 @@ def model_skylines(surface, grid, positions, eye, turn):
     return np.maximum(lines, 0)
 
 
-def fit(image, x, y, azimuth, surface, grid, tifs, turn):
-    """A photo's position and direction, moved to where its skyline matches the model's."""
+def misses(image, positions, azimuth, surface, grid, tifs, turn):
+    """
+    How badly a photo's skyline fits the model's, in degrees, for each
+    position it might have been taken from and each turn of its direction.
+    """
     seen = photo_skyline(image)
     width = 360 / FIT_BINS
     # The photo's left edge looks backwards: bin 0 of the picture is azimuth - 180.
     start = int(round((azimuth - 180) / width))
-    turns = np.arange(-int(FIT_TURN / width), int(FIT_TURN / width) + 1)
-    rolled = np.stack([np.roll(seen, start + t) for t in turns])
+    eye = ground_heights(tifs, positions[:, 0], positions[:, 1]) + CAMERA_HEIGHT
+    eye = np.where(np.isfinite(eye), eye, np.nanmedian(eye))
+    model = model_skylines(surface, grid, positions, eye, turn)
+    return np.stack([
+        np.minimum(np.abs(model - np.roll(seen, start + t)[None, :]), FIT_CAP).mean(axis=1)
+        for t in fit_turns() / width
+    ], axis=1).astype(np.float32)
 
-    def search(centre, reach, step):
-        offsets = np.arange(-reach, reach + step / 2, step)
-        positions = np.array([(centre[0] + dx, centre[1] + dy) for dx in offsets for dy in offsets])
-        eye = ground_heights(tifs, positions[:, 0], positions[:, 1]) + CAMERA_HEIGHT
-        eye = np.where(np.isfinite(eye), eye, np.nanmedian(eye))
-        model = model_skylines(surface, grid, positions, eye, turn)
-        miss = np.stack([np.minimum(np.abs(model - one[None, :]), FIT_CAP).mean(axis=1) for one in rolled], axis=1)
-        return positions, miss
 
-    positions, miss = search((x, y), FIT_REACH, 1.0)
-    before = float(miss[len(positions) // 2, len(turns) // 2])
-    where, which = np.unravel_index(miss.argmin(), miss.shape)
-    positions, miss = search(positions[where], 0.75, 0.25)
-    # The finer search keeps the direction found by the first.
-    where = miss[:, which].argmin()
-    after = float(miss[where, which])
-    if before - after < FIT_GAIN:
-        return x, y, azimuth, before, before
-    return float(positions[where][0]), float(positions[where][1]), azimuth + float(turns[which]) * width, before, after
+def fit_turns():
+    step = 360 / FIT_BINS
+    return np.arange(-int(FIT_TURN / step), int(FIT_TURN / step) + 1) * step
+
+
+def fit_ride(pictures, places, azimuths, surface, grid, tifs, turn):
+    """
+    One ride's photos, in the order they were taken, fitted to the model
+    together. Returns their new places and directions, the correction found
+    for the ride, and the skyline's error before and after.
+    """
+    count = len(places)
+    ahead = places[np.minimum(np.arange(count) + 1, count - 1)] - places[np.maximum(np.arange(count) - 1, 0)]
+    length = np.hypot(ahead[:, 0], ahead[:, 1])
+    ahead = np.where(length[:, None] > 0.2, ahead / np.maximum(length, 1e-9)[:, None], [0.0, 1.0])
+    right = np.column_stack([ahead[:, 1], -ahead[:, 0]])
+    alongs = np.arange(-FIT_ALONG, FIT_ALONG + 0.5, 1.0)
+    acrosses = np.arange(-FIT_ACROSS, FIT_ACROSS + 0.5, 1.0)
+    turns = fit_turns()
+    a, c = (v.ravel() for v in np.meshgrid(alongs, acrosses, indexing="ij"))
+
+    miss = np.stack([
+        misses(pictures(n), places[n] + a[:, None] * ahead[n] + c[:, None] * right[n], azimuths[n],
+               surface, grid, tifs, turn).reshape(len(alongs), len(acrosses), len(turns))
+        for n in range(count)
+    ])
+    whole = np.unravel_index(miss.mean(axis=0).argmin(), miss.shape[1:])
+    # Around the ride's own correction, each photo with its neighbours.
+    near = (
+        (np.abs(alongs - alongs[whole[0]]) <= FIT_LOCAL[0])[:, None, None]
+        & (np.abs(acrosses - acrosses[whole[1]]) <= FIT_LOCAL[1])[None, :, None]
+        & (np.abs(turns - turns[whole[2]]) <= FIT_LOCAL[2])[None, None, :]
+    )
+    new_places, new_azimuths, after = places.copy(), np.array(azimuths, float), []
+    for n in range(count):
+        shared = miss[max(0, n - FIT_WINDOW):n + FIT_WINDOW + 1].mean(axis=0)
+        i, j, k = np.unravel_index(np.where(near, shared, np.inf).argmin(), shared.shape)
+        new_places[n] = places[n] + alongs[i] * ahead[n] + acrosses[j] * right[n]
+        new_azimuths[n] = azimuths[n] + turns[k]
+        after.append(miss[n, i, j, k])
+    zero = (len(alongs) // 2, len(acrosses) // 2, len(turns) // 2)
+    before = float(miss[:, zero[0], zero[1], zero[2]].mean())
+    return new_places, new_azimuths, (alongs[whole[0]], acrosses[whole[1]], turns[whole[2]]), before, float(np.mean(after))
 
 
 def ground_heights(tifs, x, y):
@@ -291,12 +344,10 @@ def main():
     cameras = np.column_stack([cx, cy])
     print(f"{len(photos)} photos in the catalogue for this area")
 
-    # Fit every photo to the model by its skyline. Kept between runs.
+    # Fit the photos to the model by their skylines, one ride at a time.
     cache = folder / "panoramax"
     cache.mkdir(exist_ok=True)
-    fits_file = cache / "fits.json"
-    fits = json.loads(fits_file.read_text()) if fits_file.exists() else {}
-    margin = FIT_REACH + FIT_FAR + 5
+    margin = FIT_ALONG + FIT_FAR + 5
     with rasterio.open(surface_tif) as src:
         window = rasterio.windows.from_bounds(
             cameras[:, 0].min() - margin, cameras[:, 1].min() - margin,
@@ -304,18 +355,19 @@ def main():
         ).round_offsets().round_lengths().intersection(rasterio.windows.Window(0, 0, src.width, src.height))
         surface = src.read(1, window=window)
         grid = src.window_transform(window)
-    for n, photo in enumerate(photos):
-        if photo["id"] not in fits:
-            fits[photo["id"]] = fit(picture(photo, cache), cameras[n, 0], cameras[n, 1], photo["azimuth"],
-                                    surface, grid, tifs, turn)
-            fits_file.write_text(json.dumps(fits))
-        x, y, azimuth, _, _ = fits[photo["id"]]
-        cameras[n] = (x, y)
-        photo["azimuth"] = azimuth
-    moved = np.array([fits[q["id"]] for q in photos])
-    shift = np.hypot(moved[:, 0] - cx, moved[:, 1] - cy)
-    print(f"fitted by skyline: {int((moved[:, 3] > moved[:, 4]).sum())} of {len(photos)} photos moved, "
-          f"median {np.median(shift):.1f} m, skyline off by {moved[:, 3].mean():.1f}° before and {moved[:, 4].mean():.1f}° after")
+    for ride in sorted({q["ride"] for q in photos}):
+        members = sorted((n for n, q in enumerate(photos) if q["ride"] == ride), key=lambda n: photos[n]["time"])
+        if len(members) < FIT_FEWEST:
+            print(f"ride {ride[:8]}: {len(members)} photos, too few to fit, used as recorded")
+            continue
+        places, azimuths, (along, across, turned), before, after = fit_ride(
+            lambda n: picture(photos[members[n]], cache), cameras[members],
+            [photos[n]["azimuth"] for n in members], surface, grid, tifs, turn)
+        cameras[members] = places
+        for n, azimuth in zip(members, azimuths):
+            photos[n]["azimuth"] = float(azimuth)
+        print(f"ride {ride[:8]}: {len(members)} photos moved {along:+.0f} m along and {across:+.0f} m across, "
+              f"turned {turned:+.1f}°; skyline off by {before:.1f}° as recorded, {after:.1f}° after")
     camera_z = ground_heights(tifs, cameras[:, 0], cameras[:, 1]) + CAMERA_HEIGHT
 
     footprints, properties = read_footprints(out / "buildings.geojson", crs)
@@ -411,6 +463,17 @@ def main():
         u = np.clip(((off / 360 + 0.5) * across).astype(int), 0, across - 1)
         v = np.clip(((0.5 - rise / 180) * high).astype(int), 0, high - 1)
         patch = loaded[:, v, u[None, :].repeat(tall, axis=0)]
+        # The model's wall often reaches above the real eaves, and the photo
+        # shows sky there. The picture starts at the first row that is mostly
+        # house. A wall that shows mostly sky throughout was not this wall.
+        house = is_sky(patch).mean(axis=1) < 0.5
+        if not house.any() or house.argmax() > tall * 0.6:
+            continue
+        cut = int(house.argmax())
+        if cut:
+            patch = patch[:, cut:]
+            top -= cut / tall * (top - bottom)
+            tall -= cut
         sheet[:, y:y + tall, x:x + wide] = patch
         colour[:, y:y + tall, x:x + wide] = np.median(patch.reshape(3, -1), axis=1).astype(np.uint8)[:, None, None]
 
