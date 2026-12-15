@@ -143,6 +143,7 @@ def find_photos(bbox, sequence):
         photos.append({
             "id": item["id"], "lon": item["geometry"]["coordinates"][0], "lat": item["geometry"]["coordinates"][1],
             "azimuth": float(p["view:azimuth"]), "url": item["assets"]["sd"]["href"],
+            "sharp": item["assets"]["hd"]["href"],
             "licence": p["license"], "by": names[-1] if names else "unknown",
             "ride": item["collection"], "time": p.get("datetime") or "",
         })
@@ -271,16 +272,14 @@ def ground_heights(tifs, x, y):
     return heights
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--area", default="uppsala")
-    p.add_argument("--bbox", required=True, help="west,south,east,north in WGS84")
-    p.add_argument("--sequence", help="use only the photos of this Panoramax sequence (collection id)")
-    args = p.parse_args()
-    bbox = [float(v) for v in args.bbox.split(",")]
-
-    folder = SOURCE / args.area
-    out = OUT / args.area
+def fitted_cameras(area, bbox, sequence=None):
+    """
+    The area's photos with their places and directions fitted to the model.
+    Returns the photos, their places in the grid, their heights, the grid,
+    the angle between true north and the grid's, and the ground model files.
+    """
+    folder = SOURCE / area
+    out = OUT / area
     surface_tif = out / "surface.tif"
     lasers = sorted((folder / "laser").glob("*.laz"))
     tifs = sorted((folder / "ground").glob("*.tif"))
@@ -293,7 +292,7 @@ def main():
     # Compass bearings are from true north, the grid's north is a little off it.
     turn = Proj(crs).get_factors((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2).meridian_convergence
 
-    photos = find_photos(bbox, args.sequence)
+    photos = find_photos(bbox, sequence)
     if not photos:
         sys.exit("No usable Panoramax photos in that area.")
     cx, cy = to_grid.transform([q["lon"] for q in photos], [q["lat"] for q in photos])
@@ -325,6 +324,22 @@ def main():
         print(f"ride {ride[:8]}: {len(members)} photos moved {along:+.0f} m along and {across:+.0f} m across, "
               f"turned {turned:+.1f}°; skyline off by {before:.1f}° as recorded, {after:.1f}° after")
     camera_z = ground_heights(tifs, cameras[:, 0], cameras[:, 1]) + CAMERA_HEIGHT
+
+    return photos, cameras, camera_z, crs, turn, tifs
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--area", default="uppsala")
+    p.add_argument("--bbox", required=True, help="west,south,east,north in WGS84")
+    p.add_argument("--sequence", help="use only the photos of this Panoramax sequence (collection id)")
+    args = p.parse_args()
+    bbox = [float(v) for v in args.bbox.split(",")]
+    folder = SOURCE / args.area
+    out = OUT / args.area
+    cache = folder / "panoramax"
+    photos, cameras, camera_z, crs, turn, tifs = fitted_cameras(args.area, bbox, args.sequence)
+    to_grid = Transformer.from_crs(4326, crs, always_xy=True)
 
     footprints, properties = read_footprints(out / "buildings.geojson", crs)
     tree = shapely.STRtree(footprints)

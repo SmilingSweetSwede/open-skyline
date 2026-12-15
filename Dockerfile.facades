@@ -1,0 +1,16 @@
+# Tools for scripts/facade_read.py: reading a facade's windows, doors and
+# colours out of street-level photos. The open-skyline image plus PyTorch
+# (BSD-3-Clause), transformers (Apache-2.0) and Pillow (MIT-CMU). The models
+# are fetched on first use, into data/models: Grounding DINO, SAM 2 and
+# SigLIP, all Apache-2.0. Wants a graphics card: docker run --gpus all.
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libexpat1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir \
+    numpy==2.* "laspy[lazrs]==2.*" shapely==2.* pyogrio rasterio pyproj \
+    torch torchvision transformers pillow
+# The material judge (SigLIP, Apache-2.0) reads its words with SentencePiece
+# (Apache-2.0), which wants protobuf (BSD-3-Clause).
+RUN pip install --no-cache-dir sentencepiece protobuf
+ENV HF_HOME=/repo/data/models
+WORKDIR /repo
