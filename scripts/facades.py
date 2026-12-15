@@ -43,19 +43,21 @@ photo along a wall is a seam. Where the model's wall reaches above the real
 eaves the photo shows sky, and the picture is cut there. Trees, cars and
 people still end up on the walls.
 
-Two sets are written, to compare: the photos themselves, and each piece in
-the one median colour of its photo, which survives a position that is off.
+This script only makes the pictures: one per wall, with the wall's place
+and the heights its picture runs between. scripts/mesh.py, run afterwards,
+paints them straight onto the model's own walls, so a facade is the surface
+of the house and not something hung in front of it.
 
-The facades are a layer of their own, apart from the model: Panoramax photos
-are mostly CC BY-SA 4.0, and what is made from them is share-alike too.
+Panoramax photos are mostly CC BY-SA 4.0, and what is made from them is
+share-alike too: a model with these facades on it carries that licence for
+its walls. To keep a model free of it, build it without the facades file.
 
 Input:  out/<area>/buildings.geojson from scripts/heights.py,
-        out/<area>/tiles3d/tileset.json from scripts/mesh.py (for the model's
-        place on the globe), out/<area>/surface.tif from scripts/surface.py
-        (for the skyline) and data/<area>/ground/*.tif. Photos are fetched
-        from the Panoramax catalogue and kept in data/<area>/panoramax/.
-Output: out/<area>/facades/ and out/<area>/facades-colour/, each a 3D Tiles
-        tileset (not in git)
+        out/<area>/surface.tif from scripts/surface.py (for the skyline) and
+        data/<area>/ground/*.tif. Photos are fetched from the Panoramax
+        catalogue and kept in data/<area>/panoramax/.
+Output: out/<area>/facades.npz (not in git): for each wall its building, its
+        two ends, the heights its picture runs between, and the picture
 
 License of the photos: see each photo; only CC BY-SA 4.0 and CC BY 4.0 are
 used. The tileset names the photographers and the licence, and whoever shows
@@ -83,7 +85,7 @@ from pyproj import Proj, Transformer
 from rasterio.io import MemoryFile
 from shapely.geometry.polygon import orient
 
-from mesh import ecef, glb, polygons, y_up
+from mesh import polygons
 from surface import read_footprints
 
 REPO = Path(__file__).resolve().parent.parent
@@ -101,8 +103,6 @@ BEST = 15.0           # metres: the distance a wall is best seen from
 FLATTEST = 0.45       # cosine of the angle off straight-in-front beyond which a photo is not used
 CAMERA_HEIGHT = 2.0   # metres above ground: a camera on a helmet or a pole on a bike
 PIXELS = 4            # per metre of wall: enough to read windows and doors, and light to load
-OUTSIDE = 0.3         # metres the picture hangs in front of the model's own wall
-ATLAS = 1024          # pixels: side of the sheet the pieces' pictures are gathered on
 
 FIT_ALONG = 12.0      # metres a ride's positions may be moved along its own direction
 FIT_ACROSS = 6.0      # metres they may be moved sideways
@@ -271,45 +271,6 @@ def ground_heights(tifs, x, y):
     return heights
 
 
-def jpeg(image):
-    with MemoryFile() as memory:
-        with memory.open(driver="JPEG", width=image.shape[2], height=image.shape[1], count=3,
-                         dtype="uint8", QUALITY=85) as out:
-            out.write(image)
-        return memory.read()
-
-
-def write_tileset(folder, sheets, placement, origin, axes, to_lonlat, notice):
-    """One glTF file per sheet of pictures, and the tileset that lists them."""
-    folder.mkdir(parents=True, exist_ok=True)
-    children, lows, highs = [], [], []
-    for number, (image, corners, uvs) in enumerate(sheets):
-        corners = np.array(corners).reshape(-1, 3)
-        lon, lat = to_lonlat.transform(corners[:, 0], corners[:, 1])
-        points = (ecef(lon, lat, corners[:, 2]) - origin) @ axes
-        quad = np.arange(0, len(points), 4)[:, None]
-        index = (quad + np.array([0, 1, 2, 0, 2, 3])[None, :]).ravel()
-        empty = np.zeros((0, 3))
-        (folder / f"{number}.glb").write_bytes(glb(
-            y_up(points), np.array(uvs, np.float32).reshape(-1, 2), index, empty, empty, np.zeros(0), jpeg(image)))
-        low, high = points.min(axis=0), points.max(axis=0)
-        lows.append(low)
-        highs.append(high)
-        children.append({"boundingVolume": {"box": box(low, high)}, "geometricError": 0,
-                         "content": {"uri": f"{number}.glb"}})
-    (folder / "tileset.json").write_text(json.dumps({
-        "asset": {"version": "1.1", "generator": "open-skyline", "copyright": notice},
-        "geometricError": 8,
-        "root": {"transform": placement, "boundingVolume": {"box": box(np.min(lows, axis=0), np.max(highs, axis=0))},
-                 "geometricError": 8, "refine": "ADD", "children": children},
-    }, ensure_ascii=False) + "\n")
-
-
-def box(low, high):
-    centre, half = (low + high) / 2, np.maximum((high - low) / 2, 0.5)
-    return [round(float(v), 2) for v in (*centre, half[0], 0, 0, 0, half[1], 0, 0, 0, half[2])]
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
@@ -320,20 +281,15 @@ def main():
 
     folder = SOURCE / args.area
     out = OUT / args.area
-    model = out / "tiles3d" / "tileset.json"
     surface_tif = out / "surface.tif"
     lasers = sorted((folder / "laser").glob("*.laz"))
     tifs = sorted((folder / "ground").glob("*.tif"))
-    if not model.exists() or not surface_tif.exists() or not lasers or not tifs:
-        sys.exit("Run scripts/fetch_sweden.py, heights.py, surface.py and mesh.py first: "
-                 "the facades hang on the model and are fitted to the surface.")
+    if not surface_tif.exists() or not lasers or not tifs:
+        sys.exit("Run scripts/fetch_sweden.py, heights.py and surface.py first: "
+                 "the photos are fitted to the surface model.")
     with laspy.open(lasers[0]) as reader:
         crs = reader.header.parse_crs().to_2d()
-    placement = json.loads(model.read_text())["root"]["transform"]
-    matrix = np.array(placement).reshape(4, 4).T
-    origin, axes = matrix[:3, 3], matrix[:3, :3]
     to_grid = Transformer.from_crs(4326, crs, always_xy=True)
-    to_lonlat = Transformer.from_crs(crs, 4326, always_xy=True)
     # Compass bearings are from true north, the grid's north is a little off it.
     turn = Proj(crs).get_factors((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2).meridian_convergence
 
@@ -399,7 +355,7 @@ def main():
                             break
                         sight = shapely.LineString([cameras[best], middle + outward * 0.5])
                         if not tree.query(sight, predicate="intersects").size:
-                            pieces.append((start, end, outward, float(properties[i]["height"]), int(best)))
+                            pieces.append((start, end, int(i), float(properties[i]["height"]), int(best)))
                             break
     if not pieces:
         sys.exit("No wall in that area is seen by a photo.")
@@ -409,21 +365,11 @@ def main():
     ends = np.array([[q[0], q[1]] for q in pieces]).reshape(-1, 2)
     floor = ground_heights(tifs, ends[:, 0], ends[:, 1]).reshape(-1, 2)
 
-    # One sheet at a time: pictures laid in rows, left to right.
-    sheets, sheets_colour = [], []
-    sheet = colour = None
-    corners, uvs = [], []
-    x = y = row = 0
-
-    def close():
-        if corners:
-            sheets.append((sheet, corners.copy(), uvs.copy()))
-            sheets_colour.append((colour, corners.copy(), uvs.copy()))
-
+    walls, pictures = [], []
     by_photo = sorted(range(len(pieces)), key=lambda n: pieces[n][4])
     loaded, loaded_number = None, None
     for n in by_photo:
-        start, end, outward, height, number = pieces[n]
+        start, end, building, height, number = pieces[n]
         if not np.isfinite(floor[n]).all() or not np.isfinite(camera_z[number]):
             continue
         if number != loaded_number:
@@ -432,28 +378,13 @@ def main():
         top = float(floor[n].max()) + height
         length = float(np.hypot(*(end - start)))
         wide, tall = max(4, int(length * PIXELS)), max(4, int((top - bottom) * PIXELS))
-        if tall > ATLAS or wide > ATLAS:
-            continue
-        if sheet is None or (x + wide > ATLAS and y + row + tall > ATLAS):
-            close()
-            sheet, colour = np.zeros((3, ATLAS, ATLAS), np.uint8), np.zeros((3, ATLAS, ATLAS), np.uint8)
-            corners, uvs = [], []
-            x = y = row = 0
-        if x + wide > ATLAS:
-            x, y, row = 0, y + row, 0
-        if y + tall > ATLAS:
-            close()
-            sheet, colour = np.zeros((3, ATLAS, ATLAS), np.uint8), np.zeros((3, ATLAS, ATLAS), np.uint8)
-            corners, uvs = [], []
-            x = y = row = 0
-
         # Every pixel of the wall as a direction from the camera. The picture
-        # is stored from the wall's end to its start, and laid on the wall
-        # the same way round.
+        # is stored as the wall is seen from outside: from its start on the
+        # left to its end on the right, top row first.
         along = (np.arange(wide) + 0.5) / wide
         up = top - (np.arange(tall) + 0.5) / tall * (top - bottom)
-        px = end[0] + (start[0] - end[0]) * along
-        py = end[1] + (start[1] - end[1]) * along
+        px = start[0] + (end[0] - start[0]) * along
+        py = start[1] + (end[1] - start[1]) * along
         dx, dy = px - cameras[number, 0], py - cameras[number, 1]
         bearing = np.degrees(np.arctan2(dx, dy)) + turn
         flat = np.hypot(dx, dy)
@@ -474,27 +405,20 @@ def main():
             patch = patch[:, cut:]
             top -= cut / tall * (top - bottom)
             tall -= cut
-        sheet[:, y:y + tall, x:x + wide] = patch
-        colour[:, y:y + tall, x:x + wide] = np.median(patch.reshape(3, -1), axis=1).astype(np.uint8)[:, None, None]
-
-        out_start, out_end = start + outward * OUTSIDE, end + outward * OUTSIDE
-        corners += [[*out_end, top], [*out_start, top], [*out_start, bottom], [*out_end, bottom]]
-        u0, u1, v0, v1 = x / ATLAS, (x + wide) / ATLAS, y / ATLAS, (y + tall) / ATLAS
-        uvs += [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
-        x, row = x + wide, max(row, tall)
-    close()
-    if not sheets:
+        walls.append((building, *start, *end, top, bottom, tall, wide))
+        pictures.append(patch.astype(np.uint8).ravel())
+    if not walls:
         sys.exit("No wall could be given a picture.")
 
     people = sorted({photos[n]["by"] for n in used})
     licences = sorted({photos[n]["licence"] for n in used})
     notice = (f"Facades: photos by {', '.join(people)} via Panoramax, processed, "
               f"{' / '.join(licences).replace('-', ' ')}")
-    write_tileset(out / "facades", sheets, placement, origin, axes, to_lonlat, notice)
-    write_tileset(out / "facades-colour", sheets_colour, placement, origin, axes, to_lonlat, notice)
-    size = sum(f.stat().st_size for f in (out / "facades").glob("*")) / 1e6
-    print(f"{sum(len(s[1]) for s in sheets) // 4} pieces on {len(sheets)} sheets, {size:.1f} MB, to out/{args.area}/facades")
+    target = out / "facades.npz"
+    np.savez_compressed(target, walls=np.array(walls, float), pixels=np.concatenate(pictures), notice=notice)
+    print(f"{len(walls)} walls have a picture, {target.stat().st_size / 1e6:.1f} MB, to out/{args.area}/facades.npz")
     print(notice)
+    print("Run scripts/mesh.py again to paint them on the model.")
 
 
 if __name__ == "__main__":

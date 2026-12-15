@@ -61,9 +61,9 @@ The 3D model already knows where every wall stands, so the photos only have to s
 
 A photo's position and direction come from a phone-grade GPS and compass, and a few metres off puts the house next door on the wall. So the photos are first fitted to the model by their skylines: where the sky ends in a picture is compared with the skyline the surface model shows from the same spot. The photos of one ride are fitted together, since they are wrong in the same way: one shift along the ride, one sideways and one turn for all of them, and then a small correction per photo that it shares with its neighbours.
 
-A wall is shown from one photo as far as possible, because every change of photo along a wall is a seam that never quite joins. Where the model's wall reaches above the real eaves the photo shows sky, and the picture is cut there.
+The pictures are painted straight onto the model's own walls by `scripts/mesh.py`, so a facade is the surface of the house, not a sign hung in front of it. The house's other walls take the typical colour of its photographed ones. A wall is shown from one photo as far as possible, because every change of photo along a wall is a seam that never quite joins. Where the model's wall reaches above the real eaves the photo shows sky, and the picture is cut there.
 
-A first test on one street in Uppsala, one bike ride of 74 photos: the ride was 7 m behind its recorded positions and its compass 12° off, and 104 walls got a picture, in 0.1 MB at four pixels per metre. Brick and plaster, windows and doors land on the right houses. What remains wrong: trees and statues standing in front, a seam on walls too long for one photo, and walls no photo sees. The same walls in one median colour each: `?facades=colour`. Expect facades only along photographed streets, and nothing for courtyards. Reconstructing shape from the photos (photogrammetry, Gaussian splatting) is not built.
+A first test on one street in Uppsala, one bike ride of 74 photos: the ride was 7 m behind its recorded positions and its compass 12° off, and 104 walls got a picture, in 0.1 MB at four pixels per metre. Brick and plaster, windows and doors land on the right houses. What remains wrong: trees and statues standing in front, a seam on walls too long for one photo, and walls no photo sees. Expect facades only along photographed streets, and nothing for courtyards. Reconstructing shape from the photos (photogrammetry, Gaussian splatting) is not built.
 
 ## Quick start (Sweden)
 
@@ -79,8 +79,8 @@ docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofs.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/surface.py   # optional, for ?surface=1
 
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/facades.py --bbox 17.630,59.856,17.640,59.860   # optional, wall pictures from Panoramax
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/mesh.py --bbox 17.615,59.850,17.652,59.867   # optional, for viewer/cesium.html
-docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/facades.py --bbox 17.630,59.856,17.640,59.860   # optional, facades from Panoramax
 
 python3 -m http.server                          # then open http://localhost:8000/viewer/
 ```
@@ -96,7 +96,7 @@ A country needs a fetch script that delivers three things to `data/<area>/`: bui
 - **Code:** MIT, see [LICENSE](LICENSE). All libraries are permissive: CesiumJS (Apache 2.0), MapLibre GL JS, numpy, rasterio and shapely (BSD-3-Clause), laspy (BSD-2-Clause), lazrs, pyogrio and pyproj (MIT).
 - **Swedish data:** CC BY 4.0, ©Lantmäteriet. Not included in this repository. Anything you publish from it must name the product, "©Lantmäteriet", that it is processed, and the licence. The viewer does this.
 - **Personal data:** Lantmäteriet states that the lidar and building data can contain personal data, and that whoever fetches it is responsible under GDPR. `heights.py` writes no identifiers from the source.
-- **Panoramax photos:** mostly CC BY-SA 4.0. A model built from them is likely share-alike too, so keep it apart from the CC BY layers.
+- **Panoramax photos:** mostly CC BY-SA 4.0. A model with facades from them is share-alike for those walls, and its tileset says so. `mesh.py --no-facades` builds a model without them, CC BY only.
 
 ## Related projects
 

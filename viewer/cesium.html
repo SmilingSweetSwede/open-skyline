@@ -16,19 +16,18 @@
   #note { top: 12px; max-width: 22rem; }
   #note:empty { display: none; }
   #credit { bottom: 34px; max-width: 60%; font-size: 11px; }
+  #credit:empty { display: none; }
 </style>
 </head>
 <body>
 <div id="map"></div>
 <div id="note"></div>
-<div id="credit">3D model: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog;
-  Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0<span id="facade-credit"></span></div>
+<div id="credit"></div>
 <script>
 // Shows the 3D model written by scripts/mesh.py: a mesh with straight walls
 // and the aerial photo on roofs and ground, as 3D Tiles. Serve the repository
 // root (python3 -m http.server) and open /viewer/cesium.html.
 // Options in the address: ?area=uppsala (the folder under out/),
-// ?facades=colour (walls in one colour each) or ?facades=0 (none),
 // ?sharp=1 (finer squares sooner, slower to load).
 //
 // Nothing is fetched from Cesium ion: no account, no token, no globe imagery.
@@ -72,6 +71,9 @@ const allowedError = new URLSearchParams(location.search).get('sharp') === '1' ?
 
 Cesium.Cesium3DTileset.fromUrl(tileset, { maximumScreenSpaceError: allowedError }).then((model) => {
   viewer.scene.primitives.add(model);
+  // Whose data the model is made of, and under which licences, as the
+  // tileset itself says: it differs with what the model was built from.
+  document.getElementById('credit').textContent = '3D model: ' + (model.asset.copyright || '');
   // ?view=heading,pitch,range in degrees and metres, and ?at=east,north in
   // metres from the model's middle, for a fixed starting point.
   const options = new URLSearchParams(location.search);
@@ -82,18 +84,6 @@ Cesium.Cesium3DTileset.fromUrl(tileset, { maximumScreenSpaceError: allowedError 
   viewer.camera.lookAt(middle, new Cesium.HeadingPitchRange(
     Cesium.Math.toRadians(heading), Cesium.Math.toRadians(pitch), range));
   viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);  // free the camera again
-}).then(() => {
-  // The facades from scripts/facades.py, if any: street-level photos laid on
-  // the walls they show. A layer of its own, with its own licence, and its
-  // makers named from what the tileset itself says.
-  const choice = new URLSearchParams(location.search).get('facades');
-  if (choice === '0') return;
-  const facades = `../out/${area}/${choice === 'colour' ? 'facades-colour' : 'facades'}/tileset.json`;
-  return fetch(facades, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((info) => {
-    if (!info) return;
-    document.getElementById('facade-credit').textContent = ' | ' + info.asset.copyright;
-    return Cesium.Cesium3DTileset.fromUrl(facades).then((layer) => viewer.scene.primitives.add(layer));
-  }).catch(() => {});
 }).catch(() => {
   document.getElementById('note').textContent =
     `out/${area}/tiles3d/tileset.json is missing. Run scripts/mesh.py first, see the README.`;

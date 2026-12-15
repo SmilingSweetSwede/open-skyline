@@ -18,7 +18,11 @@ The model has three kinds of surface:
   roofs   each footprint filled with triangles that follow the laser heights
           inside it. The photo is laid on it.
   walls   a straight drop along every edge of every footprint, from the roof
-          down into the ground. One plain colour: no source here sees a wall.
+          down into the ground. Nothing from the air sees a wall, so a wall
+          is one plain colour, unless scripts/facades.py has made a picture
+          of it from street-level photos (out/<area>/facades.npz). That
+          picture is then painted straight onto the wall, and the house's
+          other walls take its typical colour.
 
 3D Tiles is the open standard for large 3D models (OGC). The area is cut into
 squares at three levels of detail, so a viewer fetches coarse squares far
@@ -52,7 +56,9 @@ Output: out/<area>/tiles3d/tileset.json and its .glb files (not in git)
 License of the data: CC BY 4.0, ©Lantmäteriet (Byggnad Nedladdning, vektor;
 Laserdata Nedladdning, skog; Markhöjdmodell Nedladdning; Ortofoto
 Nedladdning). The model is a processed product and must say so where it is
-shown.
+shown. With facades from Panoramax on it, the walls carry the photos'
+licence too, usually CC BY-SA 4.0: --no-facades builds the model without.
+The tileset says which applies.
 
 Usage, from the repository root:
   docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline \\
@@ -96,13 +102,17 @@ LEVELS = [
 ]
 ROOT_ERROR = 128.0
 DEPTH = 3            # how many of the levels are built, set by --levels
-WALL_COLOUR = [0.80, 0.77, 0.71, 1.0]
+WALL_COLOUR = (204, 196, 181)  # a wall nobody has photographed
+SHEET = 512          # pixels: width of the sheet a square's wall pictures are gathered on
 WALL_FOOT = 1.0      # metres a wall continues below the ground, so no gap shows on a slope
 A, F = 6378137.0, 1 / 298.257223563  # the WGS84 ellipsoid
 
 # Filled in by main() and read by the worker processes, which are forks of it.
 ROOF = REST = WHOLE = GROUND = TRANSFORM = CRS = TO_LONLAT = ORIGIN = AXES = TREE = FOLDER = None
 FOOTPRINTS = HEIGHTS = POINTS = PHOTOS = None
+FACADES = None       # the walls that have a picture: their places, heights and pictures
+FACADES_OF = {}      # for each building, which of them are its own
+COLOUR_OF = {}       # for each building with a picture, its typical wall colour
 
 
 def cell_of(x, y):
@@ -135,8 +145,12 @@ def polygons(geometry):
 
 
 def building(index, step):
-    """One house: its roof as corners and triangles, its walls as four-cornered faces."""
-    roof_points, wall_points, wall_normals = [], [], []
+    """
+    One house: its roof as corners and triangles, its walls as four-cornered
+    faces. For each face, which wall picture it shows (-1: none) and where in
+    that picture each of its corners is.
+    """
+    roof_points, wall_points, wall_pictures, wall_places = [], [], [], []
     for polygon in polygons(FOOTPRINTS[index]):
         if step > 1:
             polygon = polygon.simplify(step / 8)  # far away, a straighter outline will do
@@ -186,12 +200,73 @@ def building(index, step):
                 np.column_stack([a, za]), np.column_stack([b, zb]),
                 np.column_stack([b, gb]), np.column_stack([a, ga]),
             ], axis=1)
-            along = b - a
-            length = np.maximum(np.hypot(along[:, 0], along[:, 1]), 1e-9)
-            outward = np.column_stack([along[:, 1] / length, -along[:, 0] / length, np.zeros(len(a))])
+            picture = np.full(len(a), -1)
+            place = np.zeros((len(a), 4, 2))
+            middle = (a + b) / 2
+            for g in FACADES_OF.get(index, []):
+                start, end, high, low = FACADES["start"][g], FACADES["end"][g], FACADES["top"][g], FACADES["bottom"][g]
+                run = end - start
+                length = float(run @ run)
+                along = ((middle - start) @ run) / length
+                beside = np.abs(run[0] * (middle[:, 1] - start[1]) - run[1] * (middle[:, 0] - start[0])) / np.sqrt(length)
+                on = (picture < 0) & (along > 0) & (along < 1) & (beside < 0.75)
+                if not on.any():
+                    continue
+                ua = np.clip(((a - start) @ run) / length, 0, 1)
+                ub = np.clip(((b - start) @ run) / length, 0, 1)
+                down = lambda z: np.clip((high - z) / (high - low), 0, 1)
+                corners = np.stack([
+                    np.column_stack([ua, down(za)]), np.column_stack([ub, down(zb)]),
+                    np.column_stack([ub, down(gb)]), np.column_stack([ua, down(ga)]),
+                ], axis=1)
+                picture[on] = g
+                place[on] = corners[on]
             wall_points.append(quads.reshape(-1, 3))
-            wall_normals.append(np.repeat(outward, 4, axis=0))
-    return roof_points, wall_points, wall_normals
+            wall_pictures.append(picture)
+            wall_places.append(place)
+    return roof_points, wall_points, wall_pictures, wall_places
+
+
+def jpeg(image):
+    with MemoryFile() as memory:
+        with memory.open(driver="JPEG", width=image.shape[2], height=image.shape[1], count=3,
+                         dtype="uint8", QUALITY=85) as out:
+            out.write(image)
+        return memory.read()
+
+
+def wall_sheet(pictures, places, colours, coarse):
+    """
+    The pictures a square's walls need, gathered on one sheet, and each wall
+    corner's place on it. A wall without a picture gets a small patch of its
+    house's colour.
+    """
+    shrink = 2 if coarse else 1
+    items = {}
+    for g in np.unique(pictures[pictures >= 0]):
+        items[("picture", int(g))] = FACADES["pictures"][g][:, ::shrink, ::shrink]
+    for colour in {tuple(c) for c in colours[pictures < 0]}:
+        items[("colour", colour)] = np.array(colour, np.uint8)[:, None, None].repeat(4, 1).repeat(4, 2)
+    spot, x, y, row = {}, 0, 0, 0
+    for key, image in items.items():
+        tall, wide = image.shape[1:]
+        if x + wide > SHEET:
+            x, y, row = 0, y + row, 0
+        spot[key] = (x, y, wide, tall)
+        x, row = x + wide, max(row, tall)
+    height = max(8, -(-(y + row) // 8) * 8)
+    sheet = np.zeros((3, height, SHEET), np.uint8)
+    for key, image in items.items():
+        x, y, wide, tall = spot[key]
+        sheet[:, y:y + tall, x:x + wide] = image
+    uv = np.zeros((len(pictures), 4, 2), np.float32)
+    for n, g in enumerate(pictures):
+        x, y, wide, tall = spot[("picture", int(g))] if g >= 0 else spot[("colour", tuple(colours[n]))]
+        inside = places[n] if g >= 0 else 0.5
+        # Half a pixel in from the picture's edge, so its neighbour on the sheet does not show.
+        uv[n, :, 0] = (x + 0.5 + inside[..., 0] * (wide - 1)) / SHEET if g >= 0 else (x + 2) / SHEET
+        uv[n, :, 1] = (y + 0.5 + inside[..., 1] * (tall - 1)) / height if g >= 0 else (y + 2) / height
+    return jpeg(sheet), uv.reshape(-1, 2)
 
 
 def photo(west, south, east, north, pixel):
@@ -210,16 +285,14 @@ def photo(west, south, east, north, pixel):
         image = np.where(image.any(axis=0), image, part)
     if not image.any():
         return None
-    with MemoryFile() as memory:
-        with memory.open(driver="JPEG", width=size, height=size, count=3, dtype="uint8", QUALITY=85) as out:
-            out.write(image)
-        return memory.read()
+    return jpeg(image)
 
 
-def glb(surface, uv, surface_index, walls, normals, wall_index, image):
+def glb(surface, uv, surface_index, walls, wall_uv, wall_index, image, wall_image):
     """
-    One glTF file: the photographed surface and the plain walls. Positions are
-    whole steps between the file's lowest and highest corner, 65535 each way.
+    One glTF file: the ground and roofs with the aerial photo on them, and
+    the walls with their sheet of pictures. Positions are whole steps between
+    the file's lowest and highest corner, 65535 each way.
     """
     chunks, views, accessors = [], [], []
     both = np.vstack([surface, walls]) if len(walls) else surface
@@ -245,61 +318,50 @@ def glb(surface, uv, surface_index, walls, normals, wall_index, image):
         accessors.append(accessor)
         return len(accessors) - 1
 
-    def positions(points):
+    def part(points, places, index, material):
         steps = np.zeros((len(points), 4), np.uint16)  # the fourth fills each corner out to eight bytes
         steps[:, :3] = np.rint((points - low) / scale)
-        return add(steps, 5123, "VEC3", 34962, bounds=True, stride=8)
-
-    def numbers(index, count):
-        if count <= 65535:
-            return add(index.astype(np.uint16), 5123, "SCALAR", 34963)
-        return add(index.astype(np.uint32), 5125, "SCALAR", 34963)
-
-    seen = {"KHR_materials_unlit": {}}
-    materials = [{"doubleSided": True, "extensions": seen,
-                  "pbrMetallicRoughness": {"metallicFactor": 0, "roughnessFactor": 1}}]
-    used = ["KHR_materials_unlit", "KHR_mesh_quantization"]
-    document = {"asset": {"version": "2.0", "generator": "open-skyline",
-                          "copyright": "©Lantmäteriet, processed, CC BY 4.0"},
-                "extensionsUsed": used, "extensionsRequired": ["KHR_mesh_quantization"]}
-    primitives = [{
-        "attributes": {
-            "POSITION": positions(surface),
-            "TEXCOORD_0": add(np.rint(np.clip(uv, 0, 1) * 65535).astype(np.uint16), 5123, "VEC2", 34962,
-                              normalized=True, stride=4),
-        },
-        "indices": numbers(surface_index, len(surface)),
-        "material": 0,
-    }]
-    if len(walls):
-        materials.append({"doubleSided": True, "pbrMetallicRoughness": {
-            "baseColorFactor": WALL_COLOUR, "metallicFactor": 0, "roughnessFactor": 1}})
-        facing = np.zeros((len(normals), 4), np.int8)
-        facing[:, :3] = np.rint(normals * 127)
-        primitives.append({
+        small = len(points) <= 65535
+        return {
             "attributes": {
-                "POSITION": positions(walls),
-                "NORMAL": add(facing, 5120, "VEC3", 34962, normalized=True, stride=4),
+                "POSITION": add(steps, 5123, "VEC3", 34962, bounds=True, stride=8),
+                "TEXCOORD_0": add(np.rint(np.clip(places, 0, 1) * 65535).astype(np.uint16), 5123, "VEC2", 34962,
+                                  normalized=True, stride=4),
             },
-            "indices": numbers(wall_index, len(walls)),
-            "material": 1,
-        })
-    if image:
-        offset = sum(len(c) for c in chunks)
-        chunks.append(image + b"\0" * (-len(image) % 4))
-        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(image)})
-        document["images"] = [{"bufferView": len(views) - 1, "mimeType": "image/jpeg"}]
+            "indices": add(index.astype(np.uint16 if small else np.uint32), 5123 if small else 5125, "SCALAR", 34963),
+            "material": material,
+        }
+
+    document = {"asset": {"version": "2.0", "generator": "open-skyline"},
+                "extensionsUsed": ["KHR_materials_unlit", "KHR_mesh_quantization"],
+                "extensionsRequired": ["KHR_mesh_quantization"]}
+    primitives = [part(surface, uv, surface_index, 0)]
+    if len(walls):
+        primitives.append(part(walls, wall_uv, wall_index, 1))
+
+    # Everything is shown as it is, unlit: the photos carry their own light.
+    materials, images = [], []
+    for picture, plain in ((image, [0.45, 0.5, 0.42, 1.0]), (wall_image, [0.8, 0.77, 0.71, 1.0])):
+        colour = {"metallicFactor": 0, "roughnessFactor": 1}
+        if picture:
+            offset = sum(len(c) for c in chunks)
+            chunks.append(picture + b"\0" * (-len(picture) % 4))
+            views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(picture)})
+            images.append({"bufferView": len(views) - 1, "mimeType": "image/jpeg"})
+            colour["baseColorTexture"] = {"index": len(images) - 1}
+        else:
+            colour["baseColorFactor"] = plain
+        materials.append({"doubleSided": True, "extensions": {"KHR_materials_unlit": {}}, "pbrMetallicRoughness": colour})
+    if images:
+        document["images"] = images
         document["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
-        document["textures"] = [{"source": 0, "sampler": 0}]
-        materials[0]["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
-    else:
-        materials[0]["pbrMetallicRoughness"]["baseColorFactor"] = [0.45, 0.5, 0.42, 1.0]
+        document["textures"] = [{"source": n, "sampler": 0} for n in range(len(images))]
 
     binary = b"".join(chunks)
     document.update({
         "scene": 0, "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "translation": [float(v) for v in low], "scale": [float(v) for v in scale]}],
-        "meshes": [{"primitives": primitives}], "materials": materials,
+        "meshes": [{"primitives": primitives}], "materials": materials[:len(primitives)],
         "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(binary)}],
     })
     text = json.dumps(document, separators=(",", ":")).encode()
@@ -336,19 +398,21 @@ def square(level, west, south):
                               corner, corner + width + 1, corner + width]).ravel()]
     count = len(points[0])
 
-    wall_points, wall_normals = [], []
+    wall_points, wall_pictures, wall_places, wall_colours = [], [], [], []
     box = shapely.box(west, south, east, north)
     for i in (TREE.query(box) if houses else []):
         # A house belongs to the square its inner point is in, whole.
         if not (west <= POINTS[i, 0] < east and south <= POINTS[i, 1] < north):
             continue
-        roofs, walls, normals = building(i, step)
+        roofs, walls, pictures, places = building(i, step)
         for roof, which in roofs:
             points.append(roof)
             index.append(which + count)
             count += len(roof)
         wall_points += walls
-        wall_normals += normals
+        wall_pictures += pictures
+        wall_places += places
+        wall_colours += [np.tile(COLOUR_OF.get(i, WALL_COLOUR), (len(q), 1)) for q in pictures]
 
     points = np.vstack(points)
     uv = np.column_stack([(points[:, 0] - west) / side, (north - points[:, 1]) / side]).astype(np.float32)
@@ -356,21 +420,22 @@ def square(level, west, south):
     everything = [surface]
     if wall_points:
         walls = np.vstack(wall_points)
-        normals = np.vstack(wall_normals)
+        wall_image, wall_uv = wall_sheet(np.concatenate(wall_pictures), np.concatenate(wall_places),
+                                         np.concatenate(wall_colours), step > 2)
         walls = local(walls[:, 0], walls[:, 1], walls[:, 2])
         quad = np.arange(0, len(walls), 4)[:, None]
         wall_index = (quad + np.array([0, 1, 2, 0, 2, 3])[None, :]).ravel()
         everything.append(walls)
     else:
-        walls, normals, wall_index = np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0)
+        walls, wall_uv, wall_index, wall_image = np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0), None
 
     name = f"{level}/{int(west)}_{int(south)}.glb"
     target = FOLDER / name
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(glb(
         y_up(surface), uv, np.concatenate(index),
-        y_up(walls), y_up(normals), wall_index,
-        photo(west, south, east, north, pixel),
+        y_up(walls), wall_uv, wall_index,
+        photo(west, south, east, north, pixel), wall_image,
     ))
 
     everything = np.vstack(everything)
@@ -409,12 +474,14 @@ def entry(tile):
 
 def main():
     global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
-    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH
+    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
     p.add_argument("--bbox", help="west,south,east,north in WGS84: build only this part of the area")
     p.add_argument("--levels", type=int, default=DEPTH, choices=range(1, len(LEVELS) + 1),
                    help="how many levels of detail to build: 3 is quick, 4 is sharpest")
+    p.add_argument("--no-facades", action="store_true",
+                   help="plain walls, also where scripts/facades.py has made pictures")
     args = p.parse_args()
     DEPTH = args.levels
 
@@ -439,6 +506,26 @@ def main():
     WHOLE = np.where(np.isnan(surface), GROUND, surface)
     POINTS = shapely.get_coordinates(shapely.point_on_surface(FOOTPRINTS))
     TREE = shapely.STRtree(FOOTPRINTS)
+
+    notice = ("©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; "
+              "Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0")
+    facades = OUT / args.area / "facades.npz"
+    if facades.exists() and not args.no_facades:
+        with np.load(facades) as stored:
+            table, pixels = stored["walls"], stored["pixels"]
+            notice += " | " + str(stored["notice"])
+        sizes = table[:, 7:9].astype(int)
+        ends = np.concatenate([[0], np.cumsum(3 * sizes[:, 0] * sizes[:, 1])])
+        FACADES = {
+            "start": table[:, 1:3], "end": table[:, 3:5], "top": table[:, 5], "bottom": table[:, 6],
+            "pictures": [pixels[ends[n]:ends[n + 1]].reshape(3, *sizes[n]) for n in range(len(table))],
+        }
+        for n, owner in enumerate(table[:, 0].astype(int)):
+            FACADES_OF.setdefault(int(owner), []).append(n)
+        for owner, own in FACADES_OF.items():
+            typical = np.median([np.median(FACADES["pictures"][n].reshape(3, -1), axis=1) for n in own], axis=0)
+            COLOUR_OF[owner] = tuple(int(v) for v in typical)
+        print(f"{len(table)} walls have a picture from scripts/facades.py")
 
     PHOTOS = []
     for tif in sorted((folder / "ortho").glob("*.tif")):
@@ -486,9 +573,7 @@ def main():
     placement[:3, :3] = AXES
     placement[:3, 3] = ORIGIN
     (FOLDER / "tileset.json").write_text(json.dumps({
-        "asset": {"version": "1.1", "generator": "open-skyline", "copyright":
-                  "©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; "
-                  "Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0"},
+        "asset": {"version": "1.1", "generator": "open-skyline", "copyright": notice},
         "geometricError": ROOT_ERROR,
         "root": {
             "transform": [float(v) for v in placement.T.ravel()],
