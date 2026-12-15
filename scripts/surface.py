@@ -10,8 +10,13 @@ aerial photo draped over it, houses, trees and bridges all rise out of the
 ground at once, with their real shapes as far as the scan resolves them.
 
 What it cannot do: a height map holds one height per spot, so it has no
-vertical walls. A house becomes a steep hill with the photo smeared down its
-sides.
+truly vertical walls. Left to the laser alone, a house becomes a hill with
+the photo smeared down its sides, because the scan does not say where a roof
+ends. The building footprints do. Where out/<area>/buildings.geojson exists,
+the surface is therefore sharpened along every footprint: roof height right
+up to the edge, ground right outside it, and the drop between the two within
+half a metre. No building is added, the ground just gets a cliff where the
+wall stands.
 
 How the surface is made:
 
@@ -26,6 +31,11 @@ How the surface is made:
      edges down to the ground.
   4. What is still empty, and everything outside the scanned area, is the
      ground model (Markhöjdmodell).
+  5. With footprints: inside a footprint, a cell lower than a door takes the
+     height of the roof around it, so the roof reaches the footprint's edge.
+     Within a metre outside a footprint the surface is the ground model, so
+     the roof's edge does not spill over. The result is laid on a grid of
+     half a metre, where each cell is roof or not by the footprint itself.
 
 The tiles are 512 pixel squares in Terrarium encoding, lossless WebP, zoom 12
 to 16: the same form as Mapterhorn's terrain tiles, so the viewer can use
@@ -33,7 +43,8 @@ these where they exist and Mapterhorn's bare ground everywhere else. A tile
 is only written if it is whole, since the two sets meet tile by tile.
 
 Input:  data/<area>/laser/*.laz and data/<area>/ground/*.tif
-        as fetched by scripts/fetch_sweden.py
+        as fetched by scripts/fetch_sweden.py, and out/<area>/buildings.geojson
+        from scripts/heights.py if it exists (--no-footprints to leave it out)
 Output: out/<area>/surface.tif, out/<area>/surface/{z}/{x}/{y}.webp and
         out/<area>/surface/tiles.json (not in git)
 
@@ -56,10 +67,13 @@ from pathlib import Path
 import laspy
 import numpy as np
 import rasterio
+import shapely
 from pyproj import Transformer
 from rasterio.enums import Resampling
+from rasterio.features import rasterize
 from rasterio.transform import from_bounds, from_origin
 from rasterio.vrt import WarpedVRT
+from shapely.geometry import shape
 
 REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "data"
@@ -68,6 +82,9 @@ OUT = REPO / "out"
 CELL = 1.0           # metres per cell of the surface model
 NOISE = (7, 18)      # low and high noise
 FILL_ROUNDS = 3      # how many cells a gap may be closed from its neighbours
+FINE = 0.5           # metres per cell once walls are straightened: the width of a wall's drop
+MIN_ROOF = 2.0       # metres above ground: lower than this inside a footprint is not its roof
+EDGE = 1.0           # metres outside a footprint where the laser may still have hit its roof
 SIZE = 512
 MINZOOM, MAXZOOM = 12, 16
 HALF_WORLD = 20037508.342789244
@@ -111,22 +128,77 @@ def highest_per_cell(tiles):
     return surface, from_origin(west, north, CELL, CELL)
 
 
-def close_gaps(surface):
+def highest_around(values):
+    """The highest of each cell's eight neighbours, NaN where none has a value."""
+    padded = np.pad(values, 1, constant_values=np.nan)
+    highest = np.full(values.shape, np.nan, np.float32)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if (dy, dx) != (0, 0):
+                np.fmax(highest, padded[1 + dy:padded.shape[0] - 1 + dy, 1 + dx:padded.shape[1] - 1 + dx], out=highest)
+    return highest
+
+
+def close_gaps(surface, where=None, rounds=FILL_ROUNDS):
     """Give each empty cell the highest of its eight neighbours, a few times over."""
-    for _ in range(FILL_ROUNDS):
-        empty = np.isnan(surface)
+    for _ in range(rounds):
+        empty = np.isnan(surface) if where is None else np.isnan(surface) & where
         if not empty.any():
             break
-        padded = np.pad(surface, 1, constant_values=np.nan)
-        around = np.stack([
-            padded[1 + dy:padded.shape[0] - 1 + dy, 1 + dx:padded.shape[1] - 1 + dx]
-            for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dy, dx) != (0, 0)
-        ])
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)  # cells with no neighbour at all
-            highest = np.nanmax(around, axis=0)
-        surface[empty] = highest[empty]
+        surface[empty] = highest_around(surface)[empty]
     return surface
+
+
+def ground_under(tifs, crs, transform, size):
+    """The ground model on the surface's own grid, NaN where it has nothing."""
+    ground = np.full(size, np.nan, np.float32)
+    for tif in tifs:
+        with rasterio.open(tif) as src, WarpedVRT(
+            src, crs=crs, transform=transform, width=size[1], height=size[0],
+            resampling=Resampling.bilinear, nodata=np.nan, dtype="float32",
+        ) as vrt:
+            part = vrt.read(1)
+        ground = np.where(np.isnan(ground), part, ground)
+    return ground
+
+
+def straighten_walls(surface, transform, crs, ground, buildings):
+    """
+    The surface on a finer grid, with a clean drop along every footprint:
+    roof inside it, ground just outside it.
+    """
+    features = json.loads(buildings.read_text())["features"]
+    to_grid = Transformer.from_crs(4326, crs, always_xy=True)
+    footprints = shapely.make_valid(shapely.transform(
+        np.array([shape(f["geometry"]) for f in features]),
+        lambda lonlat: np.column_stack(to_grid.transform(lonlat[:, 0], lonlat[:, 1])),
+    ))
+
+    # Roofs: what the laser measured on cells whose middle is inside a
+    # footprint. Cells there that saw the ground, through a gap or because the
+    # footprint and the scan disagree by a step, are raised to the roof beside
+    # them. Two more cells outward make sure the finer grid finds a roof
+    # height all the way to the footprint's edge.
+    inside = rasterize(list(footprints), out_shape=surface.shape, transform=transform, dtype="uint8").astype(bool)
+    roof = np.where(inside & (surface - ground >= MIN_ROOF), surface, np.nan).astype(np.float32)
+    close_gaps(roof, where=inside)
+    close_gaps(roof, rounds=2)
+
+    # Everything else: the surface as it is, but ground model close to a
+    # house, where the highest point in a cell is often the roof's edge.
+    near = rasterize(list(shapely.buffer(footprints, EDGE)), out_shape=surface.shape,
+                     transform=transform, all_touched=True, dtype="uint8").astype(bool)
+    rest = np.where(near | np.isnan(surface), ground, surface)
+
+    times = round(CELL / FINE)
+    fine = from_origin(transform.c, transform.f, FINE, FINE)
+    size = (surface.shape[0] * times, surface.shape[1] * times)
+    finer = lambda values: np.repeat(np.repeat(values, times, axis=0), times, axis=1)
+    house = rasterize(list(footprints), out_shape=size, transform=fine, dtype="uint8").astype(bool)
+    roof, result = finer(roof), finer(rest)
+    house &= np.isfinite(roof)
+    result[house] = roof[house]
+    return result, fine, float(house.mean())
 
 
 def tile_bounds(z, x, y):
@@ -181,6 +253,8 @@ def make_tile(job):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
+    p.add_argument("--no-footprints", action="store_true",
+                   help="the laser alone: do not straighten walls along the building footprints")
     args = p.parse_args()
 
     folder = SOURCE / args.area
@@ -199,6 +273,15 @@ def main():
         crs = reader.header.parse_crs().to_2d()  # the grid on the ground, without the height system
     out = OUT / args.area
     out.mkdir(parents=True, exist_ok=True)
+    buildings = out / "buildings.geojson"
+    if args.no_footprints:
+        print("walls left as the laser saw them")
+    elif not buildings.exists():
+        print(f"no {buildings.relative_to(REPO)}: walls left as the laser saw them")
+    else:
+        ground = ground_under(ground_tifs, crs, transform, surface.shape)
+        surface, transform, share = straighten_walls(surface, transform, crs, ground, buildings)
+        print(f"walls straightened along {buildings.relative_to(REPO)}: {share:.1%} of the area is roof")
     surface_tif = out / "surface.tif"
     with rasterio.open(
         surface_tif, "w", driver="GTiff", width=surface.shape[1], height=surface.shape[0],
@@ -206,7 +289,7 @@ def main():
         compress="deflate", predictor=3, tiled=True,
     ) as dst:
         dst.write(surface, 1)
-        dst.build_overviews([2, 4, 8, 16], Resampling.average)
+        dst.build_overviews([2, 4, 8, 16, 32], Resampling.average)
 
     to_mercator = Transformer.from_crs(crs, 3857, always_xy=True)
     west, north = transform * (0, 0)

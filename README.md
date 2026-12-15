@@ -14,7 +14,7 @@ A city is built in layers, each from a different open source:
 | Buildings | Footprints + airborne lidar | One measured height per footprint, drawn as a block | Works |
 | Ground image | Aerial orthophoto | Cut into map tiles and draped over the terrain | Works |
 | Roof colours | Aerial orthophoto | Median colour of the photo inside each footprint, painted on top of the block | Works |
-| Surface (alternative) | Airborne lidar alone | Highest laser point per square metre as terrain, photo draped over it. No footprints needed | Works, walls look melted |
+| Surface (alternative) | Airborne lidar, footprints if present | Highest laser point per square metre as terrain, photo draped over it. Footprints sharpen the walls | Works, walls steep but not straight |
 | Facades | Street-level photos, for example [Panoramax](https://panoramax.fr) | Photogrammetry or Gaussian splatting along streets | Not built |
 
 ### Building heights from lidar
@@ -41,6 +41,8 @@ The orthophoto is corrected for the ground, not for buildings, so a tall buildin
 The same scan can be used without any footprints: every square metre gets the height of the highest thing the laser hit, and that surface is shown as terrain under the aerial photo. Houses, trees and bridges all appear at once, roofs with their real shape and their real picture.
 
 The price is walls. A height map holds one height per spot, so a house becomes a steep hill with the photo smeared down its sides, and trees become spikes. Open the viewer with `?surface=1` to compare it with the blocks.
+
+Footprints help where they exist. `surface.py` then sharpens the surface along every footprint: roof height right up to its edge, ground right outside, on a grid of half a metre. No building is added, the ground gets a cliff where the wall stands. The cliff is only as steep as the map's terrain grid allows, about two metres wide at zoom 16 and half a metre at zoom 18, and walls that run diagonally get a sawtooth edge. `--no-footprints` gives the laser alone.
 
 ### Facades from street-level photos
 
