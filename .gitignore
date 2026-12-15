@@ -3,3 +3,5 @@
 data/
 out/
 __pycache__/
+# CesiumJS, fetched by scripts/fetch_cesium.py.
+viewer/cesium/

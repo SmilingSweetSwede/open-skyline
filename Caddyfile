@@ -1,0 +1,27 @@
+# Serves the repository for the viewers: several files at once, compressed,
+# and never a stale copy (the browser asks each time whether its copy still
+# holds, and gets a short "yes" when it does). Caddy is Apache-2.0.
+#
+#   docker run -d --name open-skyline-web -p 127.0.0.1:8765:80 \
+#       -v "$PWD":/srv:ro -v "$PWD"/Caddyfile:/etc/caddy/Caddyfile:ro caddy
+#
+# then open http://localhost:8765/viewer/cesium.html
+:80 {
+	root * /srv
+	encode {
+		zstd
+		gzip
+		match {
+			header Content-Type text/*
+			header Content-Type application/json*
+			header Content-Type application/javascript*
+			header Content-Type model/gltf-binary*
+			header Content-Type application/geo+json*
+			header Content-Type application/wasm*
+		}
+	}
+	header Cache-Control no-cache
+	@hidden path /.git/* /data/*
+	respond @hidden 404
+	file_server
+}

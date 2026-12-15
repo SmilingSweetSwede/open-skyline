@@ -108,6 +108,9 @@ NEAR, FAR = 3.0, 30.0 # metres between camera and wall
 BEST = 15.0           # metres: the distance a wall is best seen from
 FLATTEST = 0.45       # cosine of the angle off straight-in-front beyond which a photo is not used
 CAMERA_HEIGHT = 2.0   # metres above ground: a camera on a helmet or a pole on a bike
+CHOICES = 5           # photos a piece of wall is chosen among, at most
+APART = 2.0           # metres between the cameras of two of them
+NOT_WALL = 0.3        # share of a picture that may be sky and leaves; above it the wall is left plain
 PIXELS = 4            # per metre of wall: enough to read windows and doors, and light to load
 
 FIT_ALONG = 12.0      # metres a ride's positions may be moved along its own direction
@@ -413,6 +416,47 @@ def fit_wall(views, photos, pictures, cameras, camera_z, turn, surface, grid, st
     return shift, turned, (float(before.mean()), float(after.mean()))
 
 
+def not_wall(patch):
+    """
+    How much of a wall's picture is not wall: sky and leaves. Sky is blue
+    or bright and open to the top or a side of the picture: a window that
+    mirrors the sky has wall round it, and white plaster has house above. Leaves are greener than they are
+    red or blue, in shade too, and not pale: a house painted light green is
+    still a house.
+    """
+    red, green, blue = patch.astype(np.int16)
+    blue_sky = (blue > red + 10) & (blue > green - 5) & (blue > 90)
+    light = blue_sky | ((red > 215) & (green > 215) & (blue > 215))
+    open_sky = light & ((np.cumsum(~light, axis=0) < 2) | (np.cumsum(~light, axis=1) < 2)
+                        | (np.cumsum(~light[:, ::-1], axis=1)[:, ::-1] < 2))
+    leaves = (green >= red) & (green >= blue) & (green - np.minimum(red, blue) > 6) & (red + green + blue < 560)
+    return float((open_sky | leaves).mean())
+
+
+def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom):
+    """
+    One piece of wall cut out of a 360° photo (colours, rows, columns), as
+    it is seen from outside: from its start on the left to its end on the
+    right, top row first. The model's wall often reaches above the real
+    eaves, and the photo shows sky there: the picture starts at the first
+    row that is mostly house. Returns how much of it is not wall, the
+    picture, and the heights it runs between; nothing where it shows mostly
+    sky throughout.
+    """
+    patch = straighten(image.transpose(1, 2, 0), camera, eye, azimuth, turn, start, end, top, bottom, PIXELS).transpose(2, 0, 1)
+    if patch.shape[1] < 4 or patch.shape[2] < 4:
+        return None
+    tall = patch.shape[1]
+    house = is_sky(patch).mean(axis=1) < 0.5
+    if not house.any() or house.argmax() > tall * 0.6:
+        return None
+    cut = int(house.argmax())
+    if cut:
+        patch = patch[:, cut:]
+        top -= cut / tall * (top - bottom)
+    return not_wall(patch), patch, top, bottom
+
+
 def fitted_cameras(area, bbox, sequence=None):
     """
     The area's photos with their places and directions fitted to the model.
@@ -488,7 +532,7 @@ def main():
     xs, ys = to_grid.transform([bbox[0], bbox[0], bbox[2], bbox[2]], [bbox[1], bbox[3], bbox[1], bbox[3]])
     area = shapely.box(min(xs), min(ys), max(xs), max(ys))
 
-    # The walls, in pieces, each with the photo that sees it best.
+    # The walls, in pieces, each with the photos that see it well, best placed first.
     pieces, edges = [], []
     for i in tree.query(area, predicate="intersects"):
         for polygon in polygons(footprints[i]):
@@ -508,17 +552,20 @@ def main():
                     facing = (to_camera @ outward) / np.maximum(distance, 1e-6)
                     score = np.where((distance >= NEAR) & (distance <= FAR) & (facing >= FLATTEST),
                                      facing - np.abs(distance - BEST) / FAR, -np.inf)
-                    for best in np.argsort(-score)[:4]:
-                        if not np.isfinite(score[best]):
+                    choice = []
+                    for best in np.argsort(-score):
+                        if not np.isfinite(score[best]) or len(choice) == CHOICES:
                             break
+                        if any(np.hypot(*(cameras[best] - cameras[n])) < APART for n in choice):
+                            continue  # the photo next to one already chosen shows the same
                         sight = shapely.LineString([cameras[best], middle + outward * 0.5])
                         if not tree.query(sight, predicate="intersects").size:
-                            pieces.append((start, end, int(i), float(properties[i]["height"]), int(best), len(edges) - 1))
-                            break
+                            choice.append(int(best))
+                    if choice:
+                        pieces.append((start, end, int(i), float(properties[i]["height"]), choice[0], len(edges) - 1, choice))
     if not pieces:
         sys.exit("No wall in that area is seen by a photo.")
-    used = sorted({q[4] for q in pieces})
-    print(f"{len(pieces)} pieces of wall are seen, by {len(used)} photos")
+    print(f"{len(pieces)} pieces of wall are seen")
 
     ends = np.array([[q[0], q[1]] for q in pieces]).reshape(-1, 2)
     floor = ground_heights(tifs, ends[:, 0], ends[:, 1]).reshape(-1, 2)
@@ -556,52 +603,38 @@ def main():
         print(f"{len(fits)} walls had their photos fitted to corners and eaves: roofline off by "
               f"{np.mean([f[0] for f in fits]):.1f}° before, {np.mean([f[1] for f in fits]):.1f}° after")
 
-    walls, pictures = [], []
-    by_photo = sorted(range(len(pieces)), key=lambda n: pieces[n][4])
-    loaded, loaded_number = None, None
-    for n in by_photo:
-        start, end, building, height, number, e = pieces[n]
+    # Each piece from the best placed photo that shows wall: a photo well
+    # placed can still look past the house, or have a tree in front, and then
+    # the next is tried. A piece no photo shows well gets no picture, and
+    # keeps its house's colour.
+    walls, pictures, used, poor = [], [], set(), 0
+    for n in range(len(pieces)):
+        start, end, building, height, _, e, choice = pieces[n]
         shift, turned = moved.get(e, (np.zeros(2), 0.0))
-        if not np.isfinite(floor[n]).all() or not np.isfinite(camera_z[number]):
+        if not np.isfinite(floor[n]).all():
             continue
-        if number != loaded_number:
-            loaded, loaded_number = picture(photos[number], cache), number
-        bottom = float(floor[n].min())
-        top = float(floor[n].max()) + height
-        length = float(np.hypot(*(end - start)))
-        wide, tall = max(4, int(length * PIXELS)), max(4, int((top - bottom) * PIXELS))
-        # Every pixel of the wall as a direction from the camera. The picture
-        # is stored as the wall is seen from outside: from its start on the
-        # left to its end on the right, top row first.
-        along = (np.arange(wide) + 0.5) / wide
-        up = top - (np.arange(tall) + 0.5) / tall * (top - bottom)
-        px = start[0] + (end[0] - start[0]) * along
-        py = start[1] + (end[1] - start[1]) * along
-        dx, dy = px - cameras[number, 0] - shift[0], py - cameras[number, 1] - shift[1]
-        bearing = np.degrees(np.arctan2(dx, dy)) + turn
-        flat = np.hypot(dx, dy)
-        rise = np.degrees(np.arctan2(up[:, None] - camera_z[number], flat[None, :]))
-        off = (bearing - photos[number]["azimuth"] - turned + 180) % 360 - 180
-        high, across = loaded.shape[1], loaded.shape[2]
-        u = np.clip(((off / 360 + 0.5) * across).astype(int), 0, across - 1)
-        v = np.clip(((0.5 - rise / 180) * high).astype(int), 0, high - 1)
-        patch = loaded[:, v, u[None, :].repeat(tall, axis=0)]
-        # The model's wall often reaches above the real eaves, and the photo
-        # shows sky there. The picture starts at the first row that is mostly
-        # house. A wall that shows mostly sky throughout was not this wall.
-        house = is_sky(patch).mean(axis=1) < 0.5
-        if not house.any() or house.argmax() > tall * 0.6:
+        best = None
+        for number in choice:
+            if not np.isfinite(camera_z[number]):
+                continue
+            cut = wall_picture(cached(number), cameras[number] + shift, camera_z[number], photos[number]["azimuth"] + turned,
+                               turn, start, end, float(floor[n].max()) + height, float(floor[n].min()))
+            if cut is not None and (best is None or cut[0] < best[0][0]):
+                best = (cut, number)
+            if best is not None and best[0][0] <= NOT_WALL / 2:
+                break  # good enough: the photos are tried best placed first
+        if best is None or best[0][0] > NOT_WALL:
+            poor += 1
             continue
-        cut = int(house.argmax())
-        if cut:
-            patch = patch[:, cut:]
-            top -= cut / tall * (top - bottom)
-            tall -= cut
-        walls.append((building, *start, *end, top, bottom, tall, wide))
+        (_, patch, top, bottom), number = best
+        used.add(number)
+        walls.append((building, *start, *end, top, bottom, patch.shape[1], patch.shape[2]))
         pictures.append(patch.astype(np.uint8).ravel())
+    print(f"{poor} pieces are left plain: no photo shows enough of the wall itself")
     if not walls:
         sys.exit("No wall could be given a picture.")
 
+    used = sorted(used)
     people = sorted({photos[n]["by"] for n in used})
     licences = sorted({photos[n]["licence"] for n in used})
     notice = (f"Facades: photos by {', '.join(people)} via Panoramax, processed, "

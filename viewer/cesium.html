@@ -4,9 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open-skyline, 3D model</title>
-<!-- CesiumJS, Apache-2.0 -->
-<link rel="stylesheet" href="https://unpkg.com/cesium@1.148.1/Build/Cesium/Widgets/widgets.css">
-<script src="https://unpkg.com/cesium@1.148.1/Build/Cesium/Cesium.js"></script>
+<!-- CesiumJS, Apache-2.0: the copy in viewer/cesium/ if scripts/fetch_cesium.py
+     has fetched one, otherwise from a CDN. -->
+<script>
+function withCesium(start) {
+  const places = ['cesium', 'https://unpkg.com/cesium@1.148.1/Build/Cesium'];
+  (function from(n) {
+    const script = document.createElement('script');
+    script.src = places[n] + '/Cesium.js';
+    script.onload = () => {
+      const sheet = document.createElement('link');
+      sheet.rel = 'stylesheet';
+      sheet.href = places[n] + '/Widgets/widgets.css';
+      document.head.append(sheet);
+      start();
+    };
+    script.onerror = () => { script.remove(); if (n + 1 < places.length) from(n + 1); };
+    document.head.append(script);
+  })(0);
+}
+</script>
 <style>
   html, body, #map { margin: 0; height: 100%; background: #141b27; }
   #note, #credit {
@@ -26,12 +43,13 @@
 <script>
 // Shows the 3D model written by scripts/mesh.py: a mesh with straight walls
 // and the aerial photo on roofs and ground, as 3D Tiles. Serve the repository
-// root (python3 -m http.server) and open /viewer/cesium.html.
+// root (see the README) and open /viewer/cesium.html.
 // Options in the address: ?area=uppsala (the folder under out/),
 // ?sharp=1 (finer squares sooner, slower to load).
 //
 // Nothing is fetched from Cesium ion: no account, no token, no globe imagery.
 // The model is the whole picture, on a plain dark globe.
+withCesium(() => {
 const area = new URLSearchParams(location.search).get('area') || 'uppsala';
 const tileset = `../out/${area}/tiles3d/tileset.json`;
 
@@ -87,6 +105,7 @@ Cesium.Cesium3DTileset.fromUrl(tileset, { maximumScreenSpaceError: allowedError 
 }).catch(() => {
   document.getElementById('note').textContent =
     `out/${area}/tiles3d/tileset.json is missing. Run scripts/mesh.py first, see the README.`;
+});
 });
 </script>
 </body>

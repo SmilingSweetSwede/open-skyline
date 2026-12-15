@@ -110,8 +110,15 @@ docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/facades.py --bbox 17.630,59.856,17.640,59.860   # optional, wall pictures from Panoramax
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/mesh.py --bbox 17.615,59.850,17.652,59.867   # optional, for viewer/cesium.html
 
+python3 scripts/fetch_cesium.py                 # optional: CesiumJS beside the viewer, not from a CDN
 python3 -m http.server                          # then open http://localhost:8000/viewer/
 ```
+`python3 -m http.server` is enough to look, but sends one file at a time, uncompressed. The `Caddyfile` here serves the same folder several files at once and compressed, and never a stale copy:
+
+```sh
+docker run -d --name open-skyline-web -p 127.0.0.1:8765:80 -v "$PWD":/srv:ro -v "$PWD"/Caddyfile:/etc/caddy/Caddyfile:ro caddy
+```
+
 
 Another area: `--area name --bbox west,south,east,north` (WGS84) for the fetch, the same `--area` for `heights.py`, and `?area=name` in the viewer's address. Add `--only buildings laser ground` to skip the 5.8 GB orthophoto; the viewer then shows the blocks on shaded ground.
 
