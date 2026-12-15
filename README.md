@@ -13,6 +13,7 @@ A city is built in layers, each from a different open source:
 | Ground | National terrain model | Served as terrain tiles by [Mapterhorn](https://mapterhorn.com) | Works |
 | Buildings | Footprints + airborne lidar | One measured height per footprint, drawn as a block | Works |
 | Ground image | Aerial orthophoto | Cut into map tiles and draped over the terrain | Works |
+| Roof colours | Aerial orthophoto | Median colour of the photo inside each footprint, painted on top of the block | Works |
 | Facades | Street-level photos, for example [Panoramax](https://panoramax.fr) | Photogrammetry or Gaussian splatting along streets | Not built |
 
 ### Building heights from lidar
@@ -27,6 +28,12 @@ Open national lidar is sparse, typically one to two points per square metre. Tha
 A building with fewer than five roof points (newer than the scan, or very small) gets a typical height and `"measured": false`.
 
 Central Uppsala: 23,718 of 28,417 buildings measured, in under a minute. The cathedral towers come out at 100 m and the nave at 29 m.
+
+### Roof colours from the orthophoto
+
+Blocks of one colour look pasted onto an aerial photo. The photo already shows every roof from above, so each building gets the median colour of the photo's pixels inside its footprint, shrunk by a metre to stay clear of the eaves. The viewer paints only the top of the block in that colour and leaves the walls plain.
+
+The orthophoto is corrected for the ground, not for buildings, so a tall building leans in the picture and its roof lies beside its footprint. A high-rise can get the wrong colour.
 
 ### Facades from street-level photos
 
@@ -45,6 +52,7 @@ python3 scripts/fetch_sweden.py --download      # asks for the account; 7.6 GB f
 docker build -t open-skyline .
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/heights.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/ortho.py
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofs.py
 
 python3 -m http.server                          # then open http://localhost:8000/viewer/
 ```

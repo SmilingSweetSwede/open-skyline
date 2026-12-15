@@ -24,7 +24,7 @@
 // Shows the buildings written by scripts/heights.py as blocks standing on the
 // ground model. Serve the repository root (python3 -m http.server) and open
 // /viewer/. Options in the address: ?area=uppsala (the folder under out/),
-// ?terrain=0 (flat ground), ?ortho=0 (no aerial photo).
+// ?terrain=0 (flat ground), ?ortho=0 (no aerial photo), ?roofs=0 (plain blocks).
 const options = new URLSearchParams(location.search);
 const area = options.get('area') || 'uppsala';
 const terrain = options.get('terrain') !== '0';
@@ -41,6 +41,10 @@ const GROUND = {
   attribution: 'Terrain: <a href="https://mapterhorn.com">Mapterhorn</a> (Markhöjdmodell ©Lantmäteriet)'
 };
 
+// Metres. Thin enough not to read as a slab, thick enough not to flicker
+// against the top of the block under it.
+const ROOF_THICKNESS = 0.3;
+
 const map = new maplibregl.Map({
   container: 'map',
   center: [17.6336, 59.8581],
@@ -56,7 +60,7 @@ const map = new maplibregl.Map({
         type: 'geojson',
         data: buildings,
         attribution:
-          'Buildings and heights: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; Markhöjdmodell Nedladdning), processed, CC BY 4.0'
+          'Buildings, heights and roof colours: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0'
       },
       ...(terrain ? { ground: GROUND, shade: GROUND } : {})
     },
@@ -90,11 +94,29 @@ const map = new maplibregl.Map({
           'fill-extrusion-opacity': 0.95,
           'fill-extrusion-vertical-gradient': true
         }
+      },
+      // The roof, where scripts/roofs.py has read its colour from the aerial
+      // photo. MapLibre gives a block one colour for walls and top alike, so
+      // the roof is a second, thin block lying on the first: walls stay
+      // plain, the top gets the roof's own colour.
+      {
+        id: 'roofs',
+        type: 'fill-extrusion',
+        source: 'buildings',
+        minzoom: 12,
+        filter: ['has', 'roof'],
+        paint: {
+          'fill-extrusion-color': ['to-color', ['get', 'roof']],
+          'fill-extrusion-base': ['get', 'height'],
+          'fill-extrusion-height': ['+', ['get', 'height'], ROOF_THICKNESS],
+          'fill-extrusion-vertical-gradient': false
+        }
       }
     ]
   }
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
+if (options.get('roofs') === '0') map.on('load', () => map.setLayoutProperty('roofs', 'visibility', 'none'));
 
 // The aerial photo, if scripts/ortho.py has cut it into tiles: draped over the
 // ground, under the buildings. On a photo the blocks turn light and the
@@ -115,7 +137,7 @@ map.on('load', () => {
     map.addLayer({ id: 'ortho', type: 'raster', source: 'ortho', paint: { 'raster-fade-duration': 100 } }, 'buildings');
     if (map.getLayer('shade')) map.setLayoutProperty('shade', 'visibility', 'none');
     map.setPaintProperty('buildings', 'fill-extrusion-color',
-      ['interpolate', ['linear'], ['get', 'height'], 3, '#e8e4dc', 30, '#f7f5f0']);
+      ['interpolate', ['linear'], ['get', 'height'], 3, '#d8d2c6', 30, '#ece8df']);
   }).catch(() => {});
 });
 
