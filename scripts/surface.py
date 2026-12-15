@@ -162,23 +162,28 @@ def ground_under(tifs, crs, transform, size):
     return ground
 
 
-def straighten_walls(surface, transform, crs, ground, buildings):
-    """
-    The surface on a finer grid, with a clean drop along every footprint:
-    roof inside it, ground just outside it.
-    """
+def read_footprints(buildings, crs):
+    """The footprints written by scripts/heights.py, on the surface's grid, with their properties."""
     features = json.loads(buildings.read_text())["features"]
     to_grid = Transformer.from_crs(4326, crs, always_xy=True)
     footprints = shapely.make_valid(shapely.transform(
         np.array([shape(f["geometry"]) for f in features]),
         lambda lonlat: np.column_stack(to_grid.transform(lonlat[:, 0], lonlat[:, 1])),
     ))
+    return footprints, [f["properties"] for f in features]
 
+
+def roofs_and_rest(surface, transform, ground, footprints):
+    """
+    The surface split in two along the footprints: the roofs, reaching a
+    little past every footprint's edge and NaN elsewhere, and everything
+    else, with ground model where the houses stand.
+    """
     # Roofs: what the laser measured on cells whose middle is inside a
     # footprint. Cells there that saw the ground, through a gap or because the
     # footprint and the scan disagree by a step, are raised to the roof beside
-    # them. Two more cells outward make sure the finer grid finds a roof
-    # height all the way to the footprint's edge.
+    # them. Two more cells outward make sure a roof height is found all the
+    # way to the footprint's edge.
     inside = rasterize(list(footprints), out_shape=surface.shape, transform=transform, dtype="uint8").astype(bool)
     roof = np.where(inside & (surface - ground >= MIN_ROOF), surface, np.nan).astype(np.float32)
     close_gaps(roof, where=inside)
@@ -189,6 +194,16 @@ def straighten_walls(surface, transform, crs, ground, buildings):
     near = rasterize(list(shapely.buffer(footprints, EDGE)), out_shape=surface.shape,
                      transform=transform, all_touched=True, dtype="uint8").astype(bool)
     rest = np.where(near | np.isnan(surface), ground, surface)
+    return roof, rest
+
+
+def straighten_walls(surface, transform, crs, ground, buildings):
+    """
+    The surface on a finer grid, with a clean drop along every footprint:
+    roof inside it, ground just outside it.
+    """
+    footprints, _ = read_footprints(buildings, crs)
+    roof, rest = roofs_and_rest(surface, transform, ground, footprints)
 
     times = round(CELL / FINE)
     fine = from_origin(transform.c, transform.f, FINE, FINE)

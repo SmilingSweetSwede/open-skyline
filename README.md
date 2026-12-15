@@ -15,6 +15,7 @@ A city is built in layers, each from a different open source:
 | Ground image | Aerial orthophoto | Cut into map tiles and draped over the terrain | Works |
 | Roof colours | Aerial orthophoto | Median colour of the photo inside each footprint, painted on top of the block | Works |
 | Surface (alternative) | Airborne lidar, footprints if present | Highest laser point per square metre as terrain, photo draped over it. Footprints sharpen the walls | Works, walls steep but not straight |
+| 3D model | Airborne lidar + footprints + orthophoto | A mesh with straight walls on the footprints, the photo on roofs and ground, as 3D Tiles for CesiumJS | Prototype |
 | Facades | Street-level photos, for example [Panoramax](https://panoramax.fr) | Photogrammetry or Gaussian splatting along streets | Not built |
 
 ### Building heights from lidar
@@ -44,6 +45,14 @@ The price is walls. A height map holds one height per spot, so a house becomes a
 
 Footprints help where they exist. `surface.py` then sharpens the surface along every footprint: roof height right up to its edge, ground right outside, on a grid of half a metre. No building is added, the ground gets a cliff where the wall stands. The cliff is only as steep as the map's terrain grid allows, about two metres wide at zoom 16 and half a metre at zoom 18, and walls that run diagonally get a sawtooth edge. `--no-footprints` gives the laser alone.
 
+### A real 3D model, as 3D Tiles
+
+A map engine's terrain cannot stand a wall straight. A mesh of triangles can. `scripts/mesh.py` builds one from the same sources: the ground and trees as a grid over the surface model, each roof as triangles that follow the laser heights inside its footprint, and a straight wall along every footprint edge. The photo is laid on ground and roofs. Walls are one plain colour, since no source here sees them.
+
+The result is [3D Tiles](https://www.ogc.org/standards/3dtiles/), the open standard for large 3D models: squares of 1024, 512 and 256 m at three levels of detail, each one glTF file. `viewer/cesium.html` shows it with [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0), without a Cesium ion account. The same files can be shown with deck.gl or three.js.
+
+Six square kilometres of central Uppsala: 126 squares in 40 seconds, 730 MB. The files are not compressed yet, eaves are jagged where the laser is sparse, and trees are still spikes.
+
 ### Facades from street-level photos
 
 Aerial data sees roofs, not walls. Street-level photos see walls, not roofs. Panoramax is an open, federated archive of such photos, often 360° sequences, and Uppsala alone has over 100,000 of them.
@@ -64,6 +73,8 @@ docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofs.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/surface.py   # optional, for ?surface=1
 
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/mesh.py --bbox 17.615,59.850,17.652,59.867   # optional, for viewer/cesium.html
+
 python3 -m http.server                          # then open http://localhost:8000/viewer/
 ```
 
@@ -75,7 +86,7 @@ A country needs a fetch script that delivers three things to `data/<area>/`: bui
 
 ## Licences
 
-- **Code:** MIT, see [LICENSE](LICENSE). All libraries are permissive: MapLibre GL JS, numpy, rasterio and shapely (BSD-3-Clause), laspy (BSD-2-Clause), lazrs, pyogrio and pyproj (MIT).
+- **Code:** MIT, see [LICENSE](LICENSE). All libraries are permissive: CesiumJS (Apache 2.0), MapLibre GL JS, numpy, rasterio and shapely (BSD-3-Clause), laspy (BSD-2-Clause), lazrs, pyogrio and pyproj (MIT).
 - **Swedish data:** CC BY 4.0, ©Lantmäteriet. Not included in this repository. Anything you publish from it must name the product, "©Lantmäteriet", that it is processed, and the licence. The viewer does this.
 - **Personal data:** Lantmäteriet states that the lidar and building data can contain personal data, and that whoever fetches it is responsible under GDPR. `heights.py` writes no identifiers from the source.
 - **Panoramax photos:** mostly CC BY-SA 4.0. A model built from them is likely share-alike too, so keep it apart from the CC BY layers.

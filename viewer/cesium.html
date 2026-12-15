@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open-skyline, 3D model</title>
+<!-- CesiumJS, Apache-2.0 -->
+<link rel="stylesheet" href="https://unpkg.com/cesium@1.148.1/Build/Cesium/Widgets/widgets.css">
+<script src="https://unpkg.com/cesium@1.148.1/Build/Cesium/Cesium.js"></script>
+<style>
+  html, body, #map { margin: 0; height: 100%; background: #141b27; }
+  #note, #credit {
+    position: absolute; left: 12px; padding: 8px 12px; border-radius: 8px;
+    font: 13px/1.4 system-ui, sans-serif; color: #e8eef5; background: rgba(20, 27, 39, 0.85);
+  }
+  #note { top: 12px; max-width: 22rem; }
+  #note:empty { display: none; }
+  #credit { bottom: 34px; max-width: 60%; font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="note"></div>
+<div id="credit">3D model: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog;
+  Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0</div>
+<script>
+// Shows the 3D model written by scripts/mesh.py: a mesh with straight walls
+// and the aerial photo on roofs and ground, as 3D Tiles. Serve the repository
+// root (python3 -m http.server) and open /viewer/cesium.html.
+// Option in the address: ?area=uppsala (the folder under out/).
+//
+// Nothing is fetched from Cesium ion: no account, no token, no globe imagery.
+// The model is the whole picture, on a plain dark globe.
+const area = new URLSearchParams(location.search).get('area') || 'uppsala';
+const tileset = `../out/${area}/tiles3d/tileset.json`;
+
+const viewer = new Cesium.Viewer('map', {
+  baseLayer: false,
+  baseLayerPicker: false,
+  geocoder: false,
+  homeButton: false,
+  sceneModePicker: false,
+  navigationHelpButton: false,
+  timeline: false,
+  animation: false,
+  fullscreenButton: false,
+  infoBox: false,
+  selectionIndicator: false
+});
+viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#1a2230');
+viewer.scene.skyAtmosphere.show = false;
+viewer.scene.fog.enabled = false;
+// The model's heights are metres above sea level, the globe's surface is the
+// ellipsoid, some way off. The globe must not hide what dips under it.
+viewer.scene.globe.depthTestAgainstTerrain = false;
+// Tilt with the right mouse button or ctrl+drag, as in most 3D maps.
+viewer.scene.screenSpaceCameraController.tiltEventTypes = [
+  Cesium.CameraEventType.RIGHT_DRAG,
+  Cesium.CameraEventType.PINCH,
+  { eventType: Cesium.CameraEventType.LEFT_DRAG, modifier: Cesium.KeyboardEventModifier.CTRL }
+];
+viewer.scene.screenSpaceCameraController.zoomEventTypes = [
+  Cesium.CameraEventType.WHEEL,
+  Cesium.CameraEventType.PINCH
+];
+
+Cesium.Cesium3DTileset.fromUrl(tileset).then((model) => {
+  viewer.scene.primitives.add(model);
+  // ?view=heading,pitch,range in degrees and metres, and ?at=east,north in
+  // metres from the model's middle, for a fixed starting point.
+  const options = new URLSearchParams(location.search);
+  const [heading, pitch, range] = (options.get('view') || '-30,-35,1200').split(',').map(Number);
+  const [east, north] = (options.get('at') || '0,0').split(',').map(Number);
+  const middle = Cesium.Matrix4.multiplyByPoint(
+    model.root.transform, new Cesium.Cartesian3(east, north, 30), new Cesium.Cartesian3());
+  viewer.camera.lookAt(middle, new Cesium.HeadingPitchRange(
+    Cesium.Math.toRadians(heading), Cesium.Math.toRadians(pitch), range));
+  viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);  // free the camera again
+}).catch(() => {
+  document.getElementById('note').textContent =
+    `out/${area}/tiles3d/tileset.json is missing. Run scripts/mesh.py first, see the README.`;
+});
+</script>
+</body>
+</html>
