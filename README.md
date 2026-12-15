@@ -57,9 +57,11 @@ Six square kilometres of central Uppsala: 510 squares in 40 seconds, 330 MB, of 
 
 Aerial data sees roofs, not walls. Street-level photos see walls, not roofs. Panoramax is an open, federated archive of such photos, often 360° sequences, and Uppsala alone has over 100,000 of them.
 
-The 3D model already knows where every wall stands, so the photos only have to supply the picture. `scripts/facades.py` cuts each wall into pieces, picks for each the photo that sees it best (close, straight in front, nothing in between), and looks every point of the wall up in that 360° picture by its compass bearing and its angle above the horizon. Nothing is matched or adjusted yet.
+The 3D model already knows where every wall stands, so the photos only have to supply the picture. `scripts/facades.py` cuts each wall into pieces, picks for each the photo that sees it best (close, straight in front, nothing in between), and looks every point of the wall up in that 360° picture by its compass bearing and its angle above the horizon.
 
-A first test on one street in Uppsala, one bike ride of 74 photos: 203 pieces of wall got a picture, in 0.6 MB. Where the photo's position is right, windows and doors land on the wall. Where it is a few metres off, the wall shows sky, a tree or the house next door. The same pieces in one median colour each (`?facades=colour`) are the fallback. Expect facades only along photographed streets, and nothing for courtyards. Reconstructing shape from the photos (photogrammetry, Gaussian splatting) is not built.
+A photo's position and direction come from a phone-grade GPS and compass, and a few metres off puts the house next door on the wall. So each photo is first fitted to the model by its skyline: where the sky ends in the picture is compared with the skyline the surface model shows from the same spot, and the position and direction at which they agree best is used.
+
+A first test on one street in Uppsala, one bike ride of 74 photos: 197 pieces of wall got a picture, in 0.6 MB. The fit moved the photos by a median of 7 m and turned them 11° on average, and halved the skyline's error from 6° to 3°. After it, most pieces show their own facade from straight in front, and neighbouring pieces from different photos join up. What remains wrong: a strip of sky where the model's wall is taller than the real one, and trees or statues standing in front. The same pieces in one median colour each: `?facades=colour`. Expect facades only along photographed streets, and nothing for courtyards. Reconstructing shape from the photos (photogrammetry, Gaussian splatting) is not built.
 
 ## Quick start (Sweden)
 

@@ -20,9 +20,18 @@ How one wall gets its picture:
      map of directions, so the point's direction from the camera, as compass
      bearing and angle above the horizon, says which pixel shows it.
 
-Nothing is matched or adjusted: the result is exactly as good as the photos'
-positions and directions, which come from a phone-grade GPS. Expect pictures
-that sit a few metres off, and trees, cars and people on the walls.
+A photo's position and direction come from a phone-grade GPS and compass,
+and a few metres or degrees off is enough to put the house next door on a
+wall. So every photo is first fitted to the model by its skyline:
+
+  - In the photo, the skyline is where the sky ends, column by column.
+  - From the surface model (scripts/surface.py), the skyline a camera would
+    see from any spot is known too: the steepest angle up to a roof or a
+    treetop in each direction.
+  - The position (within FIT_REACH metres) and direction (within FIT_TURN
+    degrees) at which the two agree best is taken as the photo's real one.
+
+Trees, cars and people still end up on the walls.
 
 Two sets are written, to compare: the photos themselves, and each piece in
 the one median colour of its photo, which survives a position that is off.
@@ -32,7 +41,8 @@ are mostly CC BY-SA 4.0, and what is made from them is share-alike too.
 
 Input:  out/<area>/buildings.geojson from scripts/heights.py,
         out/<area>/tiles3d/tileset.json from scripts/mesh.py (for the model's
-        place on the globe) and data/<area>/ground/*.tif. Photos are fetched
+        place on the globe), out/<area>/surface.tif from scripts/surface.py
+        (for the skyline) and data/<area>/ground/*.tif. Photos are fetched
         from the Panoramax catalogue and kept in data/<area>/panoramax/.
 Output: out/<area>/facades/ and out/<area>/facades-colour/, each a 3D Tiles
         tileset (not in git)
@@ -57,6 +67,7 @@ from pathlib import Path
 import laspy
 import numpy as np
 import rasterio
+import rasterio.windows
 import shapely
 from pyproj import Proj, Transformer
 from rasterio.io import MemoryFile
@@ -81,6 +92,13 @@ CAMERA_HEIGHT = 2.0   # metres above ground: a camera on a helmet or a pole on a
 PIXELS = 10           # per metre of wall
 OUTSIDE = 0.3         # metres the picture hangs in front of the model's own wall
 ATLAS = 2048          # pixels: side of the sheet the pieces' pictures are gathered on
+
+FIT_REACH = 8.0       # metres a photo's position may be moved
+FIT_TURN = 20.0       # degrees its direction may be turned
+FIT_BINS = 720        # directions round the horizon the skylines are compared in
+FIT_FAR = 80.0        # metres: how far a roof or tree is looked for
+FIT_CAP = 8.0         # degrees: a direction counts for no more than this, so one tree cannot decide
+FIT_GAIN = 0.3        # degrees the fit must improve by before the photo is moved at all
 
 
 def get(url):
@@ -124,6 +142,68 @@ def picture(photo, folder):
         time.sleep(0.2)  # the photos are on a volunteer's server
     with MemoryFile(path.read_bytes()) as memory, memory.open() as src:
         return src.read([1, 2, 3])
+
+
+def photo_skyline(image):
+    """
+    Where the sky ends in a 360° picture: for each direction round the
+    horizon, counted from the picture's left edge, the angle above the horizon.
+    """
+    red, green, blue = image.astype(np.int16)
+    sky = ((blue > red + 10) & (blue > green - 5) & (blue > 90)) | ((red > 215) & (green > 215) & (blue > 215))
+    high = image.shape[1]
+    solid = np.cumsum(~sky[:high // 2], axis=0)
+    run = solid[6:] - solid[:-6]            # six rows down from each row: how many are not sky
+    found = run >= 5
+    first = np.where(found.any(axis=0), found.argmax(axis=0), high // 2)
+    angle = (0.5 - (first + 0.5) / high) * 180
+    columns = ((np.arange(FIT_BINS) + 0.5) / FIT_BINS * image.shape[2]).astype(int)
+    return angle[columns]
+
+
+def model_skylines(surface, grid, positions, eye, turn):
+    """The skyline the surface model shows from each position: angle above the horizon per compass direction."""
+    bearing = np.radians((np.arange(FIT_BINS) + 0.5) * 360 / FIT_BINS - turn)
+    reach = np.arange(1.0, FIT_FAR, 0.75)
+    east = np.sin(bearing)[:, None] * reach[None, :]
+    north = np.cos(bearing)[:, None] * reach[None, :]
+    lines = np.zeros((len(positions), FIT_BINS), np.float32)
+    for n, (x, y) in enumerate(positions):
+        col = np.clip(((x + east - grid.c) / grid.a).astype(int), 0, surface.shape[1] - 1)
+        row = np.clip(((grid.f - (y + north)) / grid.a).astype(int), 0, surface.shape[0] - 1)
+        rise = np.nan_to_num(surface[row, col] - eye[n], nan=-100.0)
+        lines[n] = np.degrees(np.arctan2(rise, reach[None, :])).max(axis=1)
+    return np.maximum(lines, 0)
+
+
+def fit(image, x, y, azimuth, surface, grid, tifs, turn):
+    """A photo's position and direction, moved to where its skyline matches the model's."""
+    seen = photo_skyline(image)
+    width = 360 / FIT_BINS
+    # The photo's left edge looks backwards: bin 0 of the picture is azimuth - 180.
+    start = int(round((azimuth - 180) / width))
+    turns = np.arange(-int(FIT_TURN / width), int(FIT_TURN / width) + 1)
+    rolled = np.stack([np.roll(seen, start + t) for t in turns])
+
+    def search(centre, reach, step):
+        offsets = np.arange(-reach, reach + step / 2, step)
+        positions = np.array([(centre[0] + dx, centre[1] + dy) for dx in offsets for dy in offsets])
+        eye = ground_heights(tifs, positions[:, 0], positions[:, 1]) + CAMERA_HEIGHT
+        eye = np.where(np.isfinite(eye), eye, np.nanmedian(eye))
+        model = model_skylines(surface, grid, positions, eye, turn)
+        miss = np.stack([np.minimum(np.abs(model - one[None, :]), FIT_CAP).mean(axis=1) for one in rolled], axis=1)
+        return positions, miss
+
+    positions, miss = search((x, y), FIT_REACH, 1.0)
+    before = float(miss[len(positions) // 2, len(turns) // 2])
+    where, which = np.unravel_index(miss.argmin(), miss.shape)
+    positions, miss = search(positions[where], 0.75, 0.25)
+    # The finer search keeps the direction found by the first.
+    where = miss[:, which].argmin()
+    after = float(miss[where, which])
+    if before - after < FIT_GAIN:
+        return x, y, azimuth, before, before
+    return float(positions[where][0]), float(positions[where][1]), azimuth + float(turns[which]) * width, before, after
 
 
 def ground_heights(tifs, x, y):
@@ -188,10 +268,12 @@ def main():
     folder = SOURCE / args.area
     out = OUT / args.area
     model = out / "tiles3d" / "tileset.json"
+    surface_tif = out / "surface.tif"
     lasers = sorted((folder / "laser").glob("*.laz"))
     tifs = sorted((folder / "ground").glob("*.tif"))
-    if not model.exists() or not lasers or not tifs:
-        sys.exit("Run scripts/fetch_sweden.py, heights.py and mesh.py first: the facades hang on the model.")
+    if not model.exists() or not surface_tif.exists() or not lasers or not tifs:
+        sys.exit("Run scripts/fetch_sweden.py, heights.py, surface.py and mesh.py first: "
+                 "the facades hang on the model and are fitted to the surface.")
     with laspy.open(lasers[0]) as reader:
         crs = reader.header.parse_crs().to_2d()
     placement = json.loads(model.read_text())["root"]["transform"]
@@ -207,8 +289,34 @@ def main():
         sys.exit("No usable Panoramax photos in that area.")
     cx, cy = to_grid.transform([q["lon"] for q in photos], [q["lat"] for q in photos])
     cameras = np.column_stack([cx, cy])
-    camera_z = ground_heights(tifs, cameras[:, 0], cameras[:, 1]) + CAMERA_HEIGHT
     print(f"{len(photos)} photos in the catalogue for this area")
+
+    # Fit every photo to the model by its skyline. Kept between runs.
+    cache = folder / "panoramax"
+    cache.mkdir(exist_ok=True)
+    fits_file = cache / "fits.json"
+    fits = json.loads(fits_file.read_text()) if fits_file.exists() else {}
+    margin = FIT_REACH + FIT_FAR + 5
+    with rasterio.open(surface_tif) as src:
+        window = rasterio.windows.from_bounds(
+            cameras[:, 0].min() - margin, cameras[:, 1].min() - margin,
+            cameras[:, 0].max() + margin, cameras[:, 1].max() + margin, src.transform,
+        ).round_offsets().round_lengths().intersection(rasterio.windows.Window(0, 0, src.width, src.height))
+        surface = src.read(1, window=window)
+        grid = src.window_transform(window)
+    for n, photo in enumerate(photos):
+        if photo["id"] not in fits:
+            fits[photo["id"]] = fit(picture(photo, cache), cameras[n, 0], cameras[n, 1], photo["azimuth"],
+                                    surface, grid, tifs, turn)
+            fits_file.write_text(json.dumps(fits))
+        x, y, azimuth, _, _ = fits[photo["id"]]
+        cameras[n] = (x, y)
+        photo["azimuth"] = azimuth
+    moved = np.array([fits[q["id"]] for q in photos])
+    shift = np.hypot(moved[:, 0] - cx, moved[:, 1] - cy)
+    print(f"fitted by skyline: {int((moved[:, 3] > moved[:, 4]).sum())} of {len(photos)} photos moved, "
+          f"median {np.median(shift):.1f} m, skyline off by {moved[:, 3].mean():.1f}° before and {moved[:, 4].mean():.1f}° after")
+    camera_z = ground_heights(tifs, cameras[:, 0], cameras[:, 1]) + CAMERA_HEIGHT
 
     footprints, properties = read_footprints(out / "buildings.geojson", crs)
     tree = shapely.STRtree(footprints)
@@ -246,8 +354,6 @@ def main():
     used = sorted({q[4] for q in pieces})
     print(f"{len(pieces)} pieces of wall are seen, by {len(used)} photos")
 
-    cache = folder / "panoramax"
-    cache.mkdir(exist_ok=True)
     ends = np.array([[q[0], q[1]] for q in pieces]).reshape(-1, 2)
     floor = ground_heights(tifs, ends[:, 0], ends[:, 1]).reshape(-1, 2)
 
