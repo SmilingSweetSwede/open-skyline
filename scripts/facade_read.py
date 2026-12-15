@@ -834,36 +834,15 @@ def fit_to_wall(seen, cameras, eyes, azimuths, turn, surface, grid, start, end):
             alongs[i] * ahead + acrosses[j] * out), miss[:, zero[0], zero[1], zero[2]], miss[:, i, j, k]
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--area", default="uppsala")
-    p.add_argument("--bbox", required=True, help="west,south,east,north in WGS84")
-    p.add_argument("--sequence", help="use only the photos of this Panoramax sequence (collection id)")
-    p.add_argument("--wall", type=int, help="read this wall, by its number in the list; without it, list the walls")
-    args = p.parse_args()
-    bbox = [float(v) for v in args.bbox.split(",")]
-    out = OUT / args.area / "facades"
-    out.mkdir(parents=True, exist_ok=True)
-
-    kept = out / "cameras.json"
-    photos, cameras, camera_z, crs, turn, tifs = fitted_cameras(args.area, bbox, args.sequence)
-    to_grid = Transformer.from_crs(4326, crs, always_xy=True)
-    footprints, properties = read_footprints(OUT / args.area / "buildings.geojson", crs)
-    xs, ys = to_grid.transform([bbox[0], bbox[0], bbox[2], bbox[2]], [bbox[1], bbox[3], bbox[1], bbox[3]])
-    walls = walls_seen(footprints, properties, cameras, shapely.box(min(xs), min(ys), max(xs), max(ys)))
-    walls.sort(key=lambda w: -len(w["views"]) * w["length"])
-    if args.wall is None:
-        for n, w in enumerate(walls[:40]):
-            print(f"{n:3d}  building {w['building']:6d}  {w['length']:5.1f} m long, {w['height']:4.1f} m high, {len(w['views'])} photos")
-        return
-    w = walls[args.wall]
+def read_one(number, w, area, photos, cameras, camera_z, turn, tifs, out):
+    """One wall, from its photos to its numbers and its drawing. None if too little of it is seen."""
     floor = ground_heights(tifs, np.array([w["start"][0], w["end"][0]]), np.array([w["start"][1], w["end"][1]]))
     bottom, top = float(floor.min()), float(floor.max()) + w["height"] + ABOVE
     # The surface model round the wall, to fit each photo by.
     import rasterio
     import rasterio.windows
     reach = FIT_REACH + FAR + FIT_ALONG + 5
-    with rasterio.open(OUT / args.area / "surface.tif") as src:
+    with rasterio.open(OUT / area / "surface.tif") as src:
         window = rasterio.windows.from_bounds(
             min(w["start"][0], w["end"][0]) - reach, min(w["start"][1], w["end"][1]) - reach,
             max(w["start"][0], w["end"][0]) + reach, max(w["start"][1], w["end"][1]) + reach, src.transform,
@@ -872,7 +851,7 @@ def main():
     ahead = (w["end"] - w["start"]) / w["length"]
     # First a wider picture of each photo, corners and roof included, to fit the photos by.
     ends = w["start"] - ahead * FIT_BESIDE, w["end"] + ahead * FIT_BESIDE
-    cache = SOURCE / args.area / "panoramax" / "sharp"
+    cache = SOURCE / area / "panoramax" / "sharp"
     cache.mkdir(exist_ok=True)
     images, seen = [], []
     for n in w["views"]:
@@ -898,14 +877,14 @@ def main():
     for k, n in enumerate(w["views"]):
         view = straighten(images[k], cameras[n] + shift, camera_z[n], photos[n]["azimuth"] + turned, turn,
                           w["start"], w["end"], top, bottom)
-        Image.fromarray(view).save(out / f"wall{args.wall}-view{k}.jpg", quality=90)
+        Image.fromarray(view).save(out / f"wall{number}-view{k}.jpg", quality=90)
         things = find_things(view)
         kind = classes(view, things)
         # Below the street there is no wall: the street slopes along it.
         street = floor[0] + (floor[1] - floor[0]) * (np.arange(view.shape[1]) + 0.5) / view.shape[1]
         up = top - (np.arange(view.shape[0]) + 0.5) / view.shape[0] * (top - bottom)
         kind[up[:, None] < street[None, :]] = HIDDEN
-        Image.fromarray(coloured(kind)).save(out / f"wall{args.wall}-view{k}-mask.png")
+        Image.fromarray(coloured(kind)).save(out / f"wall{number}-view{k}-mask.png")
         views.append(view), kinds.append(kind), found.append(things)
         if k == 0:
             close = straighten(images[k], cameras[n] + shift, camera_z[n], photos[n]["azimuth"] + turned, turn,
@@ -918,18 +897,168 @@ def main():
     height = top - ABOVE - bottom
     facade = read_wall(views, kinds, found, w["length"], height + ABOVE, floor - bottom, close)
     if facade is None:
-        sys.exit("Too little of this wall is seen to read anything.")
+        return None
     facade.update(
         building=w["building"], start=[round(float(v), 2) for v in w["start"]], end=[round(float(v), 2) for v in w["end"]],
         bottom=round(bottom, 2), height=round(height, 2),
         photos=[photos[n]["id"] for n in w["views"]], fitted=fitted,
         source=sorted({f"{photos[n]['by']} via Panoramax, {photos[n]['licence']}" for n in w["views"]}),
     )
-    (out / f"wall{args.wall}.json").write_text(json.dumps(facade, indent=1))
+    (out / f"wall{number}.json").write_text(json.dumps(facade, indent=1))
     drawn = draw(facade)
-    Image.fromarray(drawn).save(out / f"wall{args.wall}-drawn.png")
+    Image.fromarray(drawn).save(out / f"wall{number}-drawn.png")
     cut = int(ABOVE * PIXELS)
-    Image.fromarray(side_by_side(views[0][cut:], kinds[0][cut:], drawn)).save(out / f"wall{args.wall}-compare.jpg", quality=88)
+    Image.fromarray(side_by_side(views[0][cut:], kinds[0][cut:], drawn)).save(out / f"wall{number}-compare.jpg", quality=88)
+    return facade
+
+
+STORED = 16        # pixels per metre a drawn facade is stored at for the 3D model
+WIDEST = 2000      # pixels: no stored facade is wider
+
+
+def stored(facade):
+    """A facade's drawing as scripts/mesh.py wants it: colour by colour, rows, columns."""
+    drawn = Image.fromarray(draw(facade))
+    per_metre = min(STORED, WIDEST / facade["length"])
+    size = max(4, int(facade["length"] * per_metre)), max(4, int(facade["height"] * per_metre))
+    return np.asarray(drawn.resize(size, Image.LANCZOS)).transpose(2, 0, 1)
+
+
+def inherited(source, number, length, bottom, height, ground):
+    """
+    A wall no photo sees, from a wall of the same house that one does: the
+    same material and colours, window rows at the same heights and the same
+    distance apart, mouldings at the same heights. No doors: nothing is
+    known of them.
+    """
+    lift = source["bottom"] - bottom
+    rows = {}
+    for w in source["windows"]:
+        rows.setdefault((w["at"][1], w["at"][3]), []).append(w["at"][2])
+    pitch = source["window_distance"]
+    windows = []
+    for (low, high), widths in rows.items():
+        if len(widths) < 2 or not pitch or low + lift < max(ground) + 0.3 or low + lift + high > height - 0.2:
+            continue
+        width = float(np.median(widths))
+        count = int((length - 0.6) // pitch)
+        for k in range(count):
+            x = length / 2 + (k - (count - 1) / 2) * pitch
+            windows.append({"at": [round(x - width / 2, 2), round(low + lift, 2), round(width, 2), high], "photo": None, "assumed": True})
+    return {
+        "length": round(length, 2), "height": round(height, 2), "bottom": round(bottom, 2),
+        "material": source["material"], "colours": source["colours"], "plinth": source["plinth"],
+        "ground": [round(float(v), 2) for v in ground], "panes": source["panes"], "windows": windows, "doors": [], "passages": [],
+        "bands": [dict(b, at=round(b["at"] + lift, 2)) for b in source["bands"] if 0 < b["at"] + lift < height],
+        "seen": 0.0, "confidence": round(source["confidence"] * 0.5, 2), "photos": [], "source": source["source"],
+        "assumed": [f"no photo sees this wall: material, colours, window rows and mouldings are those of wall {number} of the same house"],
+    }
+
+
+def read_all(walls, footprints, area, out_of):
+    """Every wall a photo sees, then the other walls of the same houses, into one file for scripts/mesh.py."""
+    tifs = out_of[4]
+    read = {}
+    for number, w in enumerate(walls):
+        print(f"wall {number} of {len(walls)}: building {w['building']}, {w['length']:.0f} m")
+        facade = read_one(number, w, *out_of)
+        if facade is None:
+            print("  too little of it is seen")
+        else:
+            read[number] = facade
+    write_all(read, footprints, tifs, area, out_of[6], len(walls))
+
+
+def write_all(read, footprints, tifs, area, out, seen):
+    """The walls read, and the other walls of the same houses drawn from them, as one file for scripts/mesh.py."""
+    if not read:
+        sys.exit("No wall could be read.")
+    table, pictures, others = [], [], []
+    for number, facade in read.items():
+        table.append((facade["building"], *facade["start"], *facade["end"], facade["bottom"] + facade["height"], facade["bottom"]))
+        pictures.append(stored(facade))
+    # The other walls of those houses, each from the best-read wall of its house.
+    tree = shapely.STRtree(footprints)
+    best = {}
+    for number, facade in read.items():
+        if facade["building"] not in best or facade["confidence"] > read[best[facade["building"]]]["confidence"]:
+            best[facade["building"]] = number
+    done = [(np.array(f["start"]), np.array(f["end"])) for f in read.values()]
+    for building, number in best.items():
+        source = read[number]
+        tall = source["height"] - max(source["ground"])   # the house's height above the street
+        for polygon in polygons(footprints[building]):
+            ring = shapely.get_coordinates(orient(polygon.simplify(0.3), 1.0).exterior)
+            for a, b in zip(ring[:-1], ring[1:]):
+                length = float(np.hypot(*(b - a)))
+                if length < 3 or any(np.abs(a - s).max() < 0.05 and np.abs(b - e).max() < 0.05 for s, e in done):
+                    continue
+                outward = np.array([b[1] - a[1], a[0] - b[0]]) / length
+                if tree.query(shapely.Point((a + b) / 2 + outward * 0.7), predicate="intersects").size:
+                    continue  # a wall shared with the house next door
+                floor = ground_heights(tifs, np.array([a[0], b[0]]), np.array([a[1], b[1]]))
+                if not np.isfinite(floor).all():
+                    continue
+                bottom = float(floor.min())
+                facade = inherited(source, number, length, bottom, float(floor.max()) + tall - bottom, floor - bottom)
+                facade.update(building=int(building), start=[round(float(v), 2) for v in a], end=[round(float(v), 2) for v in b])
+                others.append(facade)
+                table.append((building, *a, *b, bottom + facade["height"], bottom))
+                pictures.append(stored(facade))
+    (out / "inherited.json").write_text(json.dumps(others, indent=1))
+    sources = sorted({v for f in read.values() for v in f["source"]})
+    notice = "Facades: drawn from what was read in photos by " + "; ".join(sources).replace("-", " ")
+    rows = np.array([(*t, q.shape[1], q.shape[2]) for t, q in zip(table, pictures)], float)
+    target = out.parent / "facades-drawn.npz"
+    np.savez_compressed(target, walls=rows, pixels=np.concatenate([q.ravel() for q in pictures]), notice=notice)
+    kinds = {}
+    for f in read.values():
+        kinds[f["material"]] = kinds.get(f["material"], 0) + 1
+    low = [n for n, f in read.items() if f["confidence"] < 0.4]
+    print(f"{len(read)} walls read of {seen} seen, {len(others)} more walls of the same houses drawn from them")
+    print(f"materials: {kinds}; windows: {sum(len(f['windows']) for f in read.values())}, "
+          f"of them assumed {sum(v['assumed'] for f in read.values() for v in f['windows'])}")
+    print(f"confidence: median {np.median([f['confidence'] for f in read.values()]):.2f}; under 0.4: walls {low}")
+    print(f"{target.stat().st_size / 1e6:.1f} MB, to out/{area}/facades-drawn.npz. Run scripts/mesh.py again to put them on the model.")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--area", default="uppsala")
+    p.add_argument("--bbox", required=True, help="west,south,east,north in WGS84")
+    p.add_argument("--sequence", help="use only the photos of this Panoramax sequence (collection id)")
+    p.add_argument("--wall", type=int, help="read this wall, by its number in the list; without it, list the walls")
+    p.add_argument("--all", action="store_true", help="read every wall, and write them for scripts/mesh.py")
+    p.add_argument("--saved", action="store_true",
+                   help="read nothing: draw the walls already read (out/<area>/facades/wall*.json) and write them for scripts/mesh.py")
+    args = p.parse_args()
+    bbox = [float(v) for v in args.bbox.split(",")]
+    out = OUT / args.area / "facades"
+    out.mkdir(parents=True, exist_ok=True)
+
+    if args.saved:
+        import laspy
+        with laspy.open(sorted((SOURCE / args.area / "laser").glob("*.laz"))[0]) as reader:
+            crs = reader.header.parse_crs().to_2d()
+        footprints, _ = read_footprints(OUT / args.area / "buildings.geojson", crs)
+        read = {int(f.stem[4:]): json.loads(f.read_text()) for f in sorted(out.glob("wall*.json"))}
+        return write_all(read, footprints, sorted((SOURCE / args.area / "ground").glob("*.tif")), args.area, out, len(read))
+    photos, cameras, camera_z, crs, turn, tifs = fitted_cameras(args.area, bbox, args.sequence)
+    to_grid = Transformer.from_crs(4326, crs, always_xy=True)
+    footprints, properties = read_footprints(OUT / args.area / "buildings.geojson", crs)
+    xs, ys = to_grid.transform([bbox[0], bbox[0], bbox[2], bbox[2]], [bbox[1], bbox[3], bbox[1], bbox[3]])
+    walls = walls_seen(footprints, properties, cameras, shapely.box(min(xs), min(ys), max(xs), max(ys)))
+    walls.sort(key=lambda w: -len(w["views"]) * w["length"])
+    if args.wall is None and not args.all:
+        for n, w in enumerate(walls):
+            print(f"{n:3d}  building {w['building']:6d}  {w['length']:5.1f} m long, {w['height']:4.1f} m high, {len(w['views'])} photos")
+        return
+    out_of = (args.area, photos, cameras, camera_z, turn, tifs, out)
+    if args.all:
+        return read_all(walls, footprints, args.area, out_of)
+    facade = read_one(args.wall, walls[args.wall], *out_of)
+    if facade is None:
+        sys.exit("Too little of this wall is seen to read anything.")
     print(json.dumps({k: v for k, v in facade.items() if k not in ("windows", "doors")}, indent=1))
     print(f"{sum(not v['assumed'] for v in facade['windows'])} windows seen, {sum(v['assumed'] for v in facade['windows'])} assumed, {len(facade['doors'])} doors")
 

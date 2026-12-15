@@ -119,7 +119,7 @@ TOGETHER = 2         # the level whose squares are built side by side, each with
 EDGE = 256.0         # metres: the area built is widened to whole multiples of this
 MODEL_LICENCE = "CC BY-SA 4.0"
 WALL_COLOUR = (204, 196, 181)  # a wall nobody has photographed
-SHEET = 512          # pixels: width of the sheet a square's wall pictures are gathered on
+SHEET = 2048         # pixels: width of the sheet a square's wall pictures are gathered on
 WALL_FOOT = 1.0      # metres a wall continues below the ground, so no gap shows on a slope
 A, F = 6378137.0, 1 / 298.257223563  # the WGS84 ellipsoid
 
@@ -530,6 +530,8 @@ def main():
                    help="how many levels of detail to build, from the coarsest: 5 is quick, 6 is sharpest")
     p.add_argument("--no-facades", action="store_true",
                    help="plain walls, also where scripts/facades.py has made pictures")
+    p.add_argument("--photo-facades", action="store_true",
+                   help="lay the photos themselves on the walls, even where drawn facades exist")
     args = p.parse_args()
     DEPTH = args.levels
 
@@ -565,7 +567,11 @@ def main():
         print(f"roof shapes from {shapes.relative_to(REPO)}")
     else:
         print("no roofs.json: roofs follow the laser cells as they are (scripts/roofshapes.py makes it)")
-    facades = OUT / args.area / "facades.npz"
+    # Facades drawn from what was read in the photos (scripts/facade_read.py)
+    # go before the photos themselves (scripts/facades.py).
+    facades = OUT / args.area / "facades-drawn.npz"
+    if not facades.exists() or args.photo_facades:
+        facades = OUT / args.area / "facades.npz"
     if facades.exists() and not args.no_facades:
         with np.load(facades) as stored:
             table, pixels = stored["walls"], stored["pixels"]
@@ -581,7 +587,7 @@ def main():
         for owner, own in FACADES_OF.items():
             typical = np.median([np.median(FACADES["pictures"][n].reshape(3, -1), axis=1) for n in own], axis=0)
             COLOUR_OF[owner] = tuple(int(v) for v in typical)
-        print(f"{len(table)} walls have a picture from scripts/facades.py")
+        print(f"{len(table)} walls have a picture, from out/{args.area}/{facades.name}")
 
     PHOTOS = []
     for tif in sorted((folder / "ortho").glob("*.tif")):
