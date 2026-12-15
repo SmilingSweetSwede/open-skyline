@@ -123,7 +123,7 @@ def polygons(geometry):
 
 
 def building(index, step):
-    """One house: its roof as triangles, its walls as four-cornered faces."""
+    """One house: its roof as corners and triangles, its walls as four-cornered faces."""
     roof_points, wall_points, wall_normals = [], [], []
     for polygon in polygons(FOOTPRINTS[index]):
         polygon = orient(polygon.segmentize(step), 1.0)
@@ -155,7 +155,9 @@ def building(index, step):
         middle = triangles.mean(axis=1)
         triangles = triangles[shapely.contains_xy(polygon, middle[:, 0], middle[:, 1])].reshape(-1, 2)
         if len(triangles):
-            roof_points.append(np.column_stack([triangles, top(triangles)]))
+            # Each corner once, and the triangles as numbers into that list.
+            corners, which = np.unique(triangles, axis=0, return_inverse=True)
+            roof_points.append((np.column_stack([corners, top(corners)]), which.ravel()))
 
         for ring in [polygon.exterior, *polygon.interiors]:
             xy = shapely.get_coordinates(ring)
@@ -292,9 +294,9 @@ def square(level, west, south):
         if not (west <= POINTS[i, 0] < east and south <= POINTS[i, 1] < north):
             continue
         roofs, walls, normals = building(i, step)
-        for roof in roofs:
+        for roof, which in roofs:
             points.append(roof)
-            index.append(np.arange(count, count + len(roof)))
+            index.append(which + count)
             count += len(roof)
         wall_points += walls
         wall_normals += normals
