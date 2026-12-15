@@ -45,6 +45,13 @@ const GROUND = {
 // against the top of the block under it.
 const ROOF_THICKNESS = 0.3;
 
+// A file's date as an ending for its address, so that a new file gets a new
+// address and the browser's stored copy of the old one is not used.
+function version(response) {
+  const changed = Date.parse(response.headers.get('last-modified') || '');
+  return changed ? `?v=${changed / 1000}` : '';
+}
+
 const map = new maplibregl.Map({
   container: 'map',
   center: [17.6336, 59.8581],
@@ -58,7 +65,8 @@ const map = new maplibregl.Map({
     sources: {
       buildings: {
         type: 'geojson',
-        data: buildings,
+        // Filled in below, once the file's date is known.
+        data: { type: 'FeatureCollection', features: [] },
         attribution:
           'Buildings, heights and roof colours: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0'
       },
@@ -123,11 +131,13 @@ if (options.get('roofs') === '0') map.on('load', () => map.setLayoutProperty('ro
 // hillshade steps aside, so the two do not darken the picture twice.
 const orthoFolder = `../out/${area}/ortho/`;
 map.on('load', () => {
-  fetch(orthoFolder + 'tiles.json').then((r) => (r.ok ? r.json() : null)).then((info) => {
+  fetch(orthoFolder + 'tiles.json', { cache: 'no-store' }).then(async (r) => {
+    const info = r.ok ? await r.json() : null;
     if (!info || options.get('ortho') === '0') return;
+    const tiles = new URL(orthoFolder + info.tiles, location.href).href.replace(/%7B/g, '{').replace(/%7D/g, '}');
     map.addSource('ortho', {
       type: 'raster',
-      tiles: [new URL(orthoFolder + info.tiles, location.href).href.replace(/%7B/g, '{').replace(/%7D/g, '}')],
+      tiles: [tiles + version(r)],
       tileSize: info.tileSize,
       minzoom: info.minzoom,
       maxzoom: info.maxzoom,
@@ -142,26 +152,33 @@ map.on('load', () => {
 });
 
 // The buildings file is built locally and is not part of the repository.
-fetch(buildings, { method: 'HEAD' }).then((r) => {
+// Its date is asked for first and put in the address it is then fetched by:
+// a browser keeps a large file for a long time, and would otherwise go on
+// showing yesterday's buildings after the scripts have written new ones.
+fetch(buildings, { method: 'HEAD', cache: 'no-store' }).then((r) => {
   if (!r.ok) {
     document.getElementById('note').textContent =
       `out/${area}/buildings.geojson is missing. Fetch the data and run scripts/heights.py first, see the README.`;
+    return;
+  }
+  const current = buildings + version(r);
+  const show = () => map.getSource('buildings').setData(current);
+  if (map.loaded()) show(); else map.once('load', show);
+
+  // Start over the middle of whatever area the file holds, unless the
+  // address already says where to look.
+  if (!location.hash) {
+    fetch(current).then((file) => file.json()).then((data) => {
+      const bounds = new maplibregl.LngLatBounds();
+      for (let i = 0; i < data.features.length; i += 50) {
+        const g = data.features[i].geometry;
+        const ring = g.type === 'Polygon' ? g.coordinates[0] : g.coordinates[0][0];
+        bounds.extend(ring[0]);
+      }
+      map.jumpTo({ center: bounds.getCenter() });
+    }).catch(() => {});
   }
 });
-
-// Start over the middle of whatever area the file holds, unless the address
-// already says where to look.
-if (!location.hash) {
-  fetch(buildings).then((r) => r.json()).then((data) => {
-    const bounds = new maplibregl.LngLatBounds();
-    for (let i = 0; i < data.features.length; i += 50) {
-      const g = data.features[i].geometry;
-      const ring = g.type === 'Polygon' ? g.coordinates[0] : g.coordinates[0][0];
-      bounds.extend(ring[0]);
-    }
-    map.jumpTo({ center: bounds.getCenter() });
-  }).catch(() => {});
-}
 </script>
 </body>
 </html>
