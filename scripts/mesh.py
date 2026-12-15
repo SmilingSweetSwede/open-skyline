@@ -15,8 +15,8 @@ The model has three kinds of surface:
 
   ground  a regular grid over the surface model with the houses taken out, so
           trees and bridges rise from it. The photo is laid on it.
-  roofs   each footprint filled with triangles that follow the laser heights
-          inside it. The photo is laid on it.
+  roofs   each footprint filled with triangles that follow its fitted roof
+          shape: a gable, a hip, a flat roof and so on. The photo is laid on it.
   walls   a straight drop along every edge of every footprint, from the roof
           down into the ground. Nothing from the air sees a wall, so a wall
           is one plain colour, unless scripts/facades.py has made a picture
@@ -42,9 +42,10 @@ of some hundred kilobytes, so there is something to look at while the rest
 arrives. By default levels 0 to 4 are built. --levels 6 adds the finest one,
 which is more than three times the size of all the others together.
 
-A roof's edge is evened out along each straight wall. The laser's cells along
-an edge are the least reliable ones, half on the roof and half off it, and
-taken as they are they give every wall a saw-toothed top.
+Roofs are built from the shapes scripts/roofshapes.py has fitted
+(out/<area>/roofs.json): flat planes that meet in straight ridges and
+valleys, with eaves at one height. Without that file a roof follows the
+laser's cells as they are, lumps and ragged edges included.
 
 The files are kept small, since a viewer shows nothing until the first ones
 have arrived: positions are stored as 16-bit steps of a centimetre or two
@@ -84,7 +85,6 @@ from pathlib import Path
 
 import laspy
 import numpy as np
-from numpy.lib.stride_tricks import sliding_window_view
 import rasterio
 import shapely
 from pyproj import Transformer
@@ -95,6 +95,7 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform_bounds
 from shapely.geometry.polygon import orient
 
+from roofshapes import Outline, creases, height
 from surface import CELL, close_gaps, ground_under, highest_per_cell, read_footprints, roofs_and_rest
 
 REPO = Path(__file__).resolve().parent.parent
@@ -116,7 +117,6 @@ ROOT_ERROR = 256.0
 DEPTH = 5            # how many of the levels are built, set by --levels
 TOGETHER = 2         # the level whose squares are built side by side, each with all below it
 EDGE = 256.0         # metres: the area built is widened to whole multiples of this
-EAVES = 3.0          # metres along a wall over which a roof's edge is evened out
 MODEL_LICENCE = "CC BY-SA 4.0"
 WALL_COLOUR = (204, 196, 181)  # a wall nobody has photographed
 SHEET = 512          # pixels: width of the sheet a square's wall pictures are gathered on
@@ -127,6 +127,7 @@ A, F = 6378137.0, 1 / 298.257223563  # the WGS84 ellipsoid
 ROOF = REST = WHOLE = GROUND = TRANSFORM = CRS = TO_LONLAT = ORIGIN = AXES = TREE = FOLDER = None
 FOOTPRINTS = HEIGHTS = POINTS = PHOTOS = None
 BOUNDS = None        # west, south, east, north of the area built
+SHAPES = None        # the roof shape of each part of each building, from scripts/roofshapes.py
 FACADES = None       # the walls that have a picture: their places, heights and pictures
 FACADES_OF = {}      # for each building, which of them are its own
 COLOUR_OF = {}       # for each building with a picture, its typical wall colour
@@ -168,7 +169,8 @@ def building(index, step):
     that picture each of its corners is.
     """
     roof_points, wall_points, wall_pictures, wall_places = [], [], [], []
-    for polygon in polygons(FOOTPRINTS[index]):
+    for part, polygon in enumerate(polygons(FOOTPRINTS[index])):
+        whole = polygon
         if step > 1:
             polygon = polygon.simplify(step / 8)  # far away, a straighter outline will do
             if polygon.is_empty or polygon.geom_type != "Polygon":
@@ -196,38 +198,26 @@ def building(index, step):
             z = ROOF[r, c] if known.any() else np.full(len(xy), flat, np.float32)
             return np.where(np.isfinite(z), z, flat)
 
-        # The roof's edge, evened out along each straight stretch of wall:
-        # first the height most of the nearby edge reaches, which drops the
-        # cells that missed the roof, then a mean, which rounds what is left.
-        level = {}
-        reach = max(1, int(round(EAVES / step)))
-        for ring in [polygon.exterior, *polygon.interiors]:
-            xy = shapely.get_coordinates(ring)[:-1]
-            count = len(xy)
-            if count < 3:
-                continue
-            z = top(xy)
-            before, after = xy - np.roll(xy, 1, axis=0), np.roll(xy, -1, axis=0) - xy
-            turn = np.degrees(np.arctan2(before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0],
-                                         (before * after).sum(axis=1)))
-            corners = np.flatnonzero(np.abs(turn) > 15)
-            runs = [np.arange(count + 1) % count] if len(corners) == 0 else [
-                np.arange(c, c + ((corners[(k + 1) % len(corners)] - c) % count or count) + 1) % count
-                for k, c in enumerate(corners)
-            ]
-            total, times = np.zeros(count), np.zeros(count)
-            for run in runs:
-                windows = sliding_window_view(np.pad(z[run], reach, mode="edge"), 2 * reach + 1)
-                even = np.percentile(windows, 70, axis=1)
-                even = sliding_window_view(np.pad(even, reach, mode="edge"), 2 * reach + 1).mean(axis=1)
-                np.add.at(total, run, even)
-                np.add.at(times, run, 1)
-            for (x, y), value in zip(xy, total / np.maximum(times, 1)):
-                level[(x, y)] = value
+        # With a fitted shape, the roof is that shape and nothing else: its
+        # height at any spot follows from the shape's few numbers. Spots on
+        # its ridges and valleys are added, so the planes meet in sharp lines.
+        shape = SHAPES[index][part] if SHAPES and part < len(SHAPES[index]) else None
+        if shape:
+            outline = Outline(whole)
+            if shape["type"] == "levels":
+                steps = np.array(shape["heights"])
 
-        def top_or_edge(xy):
-            z = top(xy)
-            return np.array([level.get((x, y), z[n]) for n, (x, y) in enumerate(xy)])
+                def top_or_edge(xy):
+                    z = top(xy)
+                    return steps[np.abs(z[:, None] - steps[None, :]).argmin(axis=1)]
+            else:
+                def top_or_edge(xy):
+                    return height(shape, outline, xy)
+                bends = creases(shape, outline)
+                if len(bends):
+                    points = np.vstack([points, bends[shapely.contains_xy(polygon.buffer(-0.1), bends[:, 0], bends[:, 1])]])
+        else:
+            top_or_edge = top
 
         triangles = shapely.get_coordinates(
             shapely.get_parts(shapely.delaunay_triangles(shapely.multipoints(points)))
@@ -532,7 +522,7 @@ def entry(tile):
 
 def main():
     global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
-    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS
+    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
     p.add_argument("--bbox", help="west,south,east,north in WGS84: build only this part of the area")
@@ -567,6 +557,14 @@ def main():
 
     notice = (f"{MODEL_LICENCE}. Made from: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; "
               "Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0")
+    shapes = OUT / args.area / "roofs.json"
+    if shapes.exists():
+        SHAPES = json.loads(shapes.read_text())
+        if len(SHAPES) != len(FOOTPRINTS):
+            sys.exit(f"{shapes.relative_to(REPO)} does not match buildings.geojson: run scripts/roofshapes.py again.")
+        print(f"roof shapes from {shapes.relative_to(REPO)}")
+    else:
+        print("no roofs.json: roofs follow the laser cells as they are (scripts/roofshapes.py makes it)")
     facades = OUT / args.area / "facades.npz"
     if facades.exists() and not args.no_facades:
         with np.load(facades) as stored:

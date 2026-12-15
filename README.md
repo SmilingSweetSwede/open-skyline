@@ -47,11 +47,36 @@ Footprints help where they exist. `surface.py` then sharpens the surface along e
 
 ### A real 3D model, as 3D Tiles
 
-A map engine's terrain cannot stand a wall straight. A mesh of triangles can. `scripts/mesh.py` builds one from the same sources: the ground and trees as a grid over the surface model, each roof as triangles that follow the laser heights inside its footprint, and a straight wall along every footprint edge. The photo is laid on ground and roofs. Walls are one plain colour, since no source here sees them.
+A map engine's terrain cannot stand a wall straight. A mesh of triangles can. `scripts/mesh.py` builds one from the same sources: the ground and trees as a grid over the surface model, each roof in the shape fitted to the laser points inside its footprint (see below), and a straight wall along every footprint edge. The photo is laid on ground and roofs. Walls are one plain colour, since no source here sees them.
 
 The result is [3D Tiles](https://www.ogc.org/standards/3dtiles/), the open standard for large 3D models: squares of 4096 down to 256 m at five levels of detail, each one glTF file. `--levels 6` adds a sharper sixth. The two coarsest levels are a whole town in 150 kB, so a viewer has something to show within a second. `viewer/cesium.html` shows it with [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0), without a Cesium ion account. The same files can be shown with deck.gl or three.js.
 
-Six square kilometres of central Uppsala: 102 squares in 40 seconds, 70 MB. Positions are stored as 16-bit steps, with no further compression yet. A roof's edge is evened out along each straight wall, since the laser's cells along an edge are its least reliable ones. Trees are still spikes.
+Six square kilometres of central Uppsala: 102 squares in 40 seconds, 81 MB. Positions are stored as 16-bit steps, with no further compression yet. Trees are still spikes.
+
+### Roof shapes
+
+Roofs are built of flat planes that meet in straight lines. Laser heights taken cell by cell give lumpy roofs with ragged edges instead, so `scripts/roofshapes.py` fits a simple shape to each building and the model is built from the shape.
+
+| Shape | Numbers fitted |
+|---|---|
+| Flat | height |
+| Gable | eaves height, slope |
+| Hip | eaves height, slope |
+| Shed | height, slope in two directions |
+| Mansard | eaves height, lower slope, where it breaks, upper slope |
+| Levels | one height per flat part, for roofs that fit none of the above |
+
+1. Take the laser points inside the footprint, shrunk by 0.5 m, without ground, water and noise.
+2. A sloped roof's height at a spot is its eaves height plus slope times the distance in from the walls: from every wall for a hip, from the long walls only for a gable. That follows the outline as it is, so an L or a T gets its valleys and ridges without being cut into parts.
+3. Fit each shape, leaving out the points furthest off (trees over the roof, chimneys, dormers), and fit once more.
+4. Keep the simplest shape that fits: each extra number costs 5 cm of fit.
+5. Snap a slope within 2° of 14°, 22°, 27°, 38° or 45° to it.
+
+Every roof is stored in `out/<area>/roofs.json` with its shape, numbers, fit (RMSE in metres), a confidence from 0 to 1 and what was assumed. With too few points the roof becomes a gable at 27° and is marked as a guess. `scripts/test_roofshapes.py` checks the fitting on made-up roofs with noise, gaps and a tree.
+
+All of Uppsala's 28,417 buildings in 20 seconds: 53 % gable, 23 % flat, 14 % hip, 8 % shed, 2 % levels, 0.2 % mansard. A third are guesses, nearly all of them sheds and garages too small for two laser points per square metre.
+
+Not done: arched roofs, overhangs, compound roofs with parts of different height as anything but levels, and the orthophoto as a second opinion on where ridges run.
 
 ### Facades from street-level photos
 
@@ -79,6 +104,7 @@ docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofs.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/surface.py   # optional, for ?surface=1
 
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofshapes.py   # roof shapes, for mesh.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/facades.py --bbox 17.630,59.856,17.640,59.860   # optional, wall pictures from Panoramax
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/mesh.py --bbox 17.615,59.850,17.652,59.867   # optional, for viewer/cesium.html
 

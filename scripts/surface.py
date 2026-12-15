@@ -102,8 +102,12 @@ ATTRIBUTION = (
 )
 
 
-def highest_per_cell(tiles):
-    """The laser's highest point in every cell of the area, NaN where it has none."""
+def highest_per_cell(tiles, drop=NOISE, last_only=False):
+    """
+    The laser's highest point in every cell of the area, NaN where it has none.
+    drop names the point classes left out. With last_only, only the last return
+    of each pulse counts: a pulse through a tree ends on what is under it.
+    """
     headers = []
     for laz in tiles:
         with laspy.open(laz) as reader:
@@ -117,7 +121,9 @@ def highest_per_cell(tiles):
 
     for laz in tiles:
         las = laspy.read(laz)
-        keep = ~np.isin(np.asarray(las.classification), NOISE)
+        keep = ~np.isin(np.asarray(las.classification), drop)
+        if last_only:
+            keep &= np.asarray(las.return_number) == np.asarray(las.number_of_returns)
         x, y, z = np.asarray(las.x)[keep], np.asarray(las.y)[keep], np.asarray(las.z)[keep]
         col = np.clip(((x - west) / CELL).astype(np.int64), 0, width - 1)
         row = np.clip(((north - y) / CELL).astype(np.int64), 0, height - 1)
