@@ -32,8 +32,14 @@ in the same way: in a wider picture of each, the line where roof meets sky
 (not where a tree does) is laid against the surface model's roofs. The
 eaves give the distance to the wall, the corners the place along it.
 
-Not done yet: panes, frames and trim read from the photo, passages through
-a house, balconies, walls no photo sees.
+Houses are built in rows and columns, and the reading holds to that:
+windows of one row are level and of one size, windows above one another are
+in line, doors stand on the street and are equally tall. Read besides:
+frame and trim colours, panes, mouldings along the wall, passages.
+
+Not done yet: balconies, round and arched windows, the real eaves, walls no
+photo sees. The material judge is weak: brick and boards are only believed
+where their courses are seen to repeat.
 
 Input:  as scripts/facades.py. Photos are fetched at full size and kept in
         data/<area>/panoramax/sharp/.
@@ -133,13 +139,13 @@ def straighten(image, camera, eye, azimuth, turn, start, end, top, bottom, pixel
     return image[v, u[None, :].repeat(tall, axis=0)]
 
 
-PARTS = ("window", "door", "balcony")
-HIDES = ("tree", "bush", "car", "person", "bicycle", "sign", "pole")
+PARTS = ("window", "door", "balcony", "archway")
+HIDES = ("tree", "bush", "car", "person", "bicycle", "sign", "pole", "awning")
 SURE = 0.25        # how sure the detector must be of a thing
 FINDER = "IDEA-Research/grounding-dino-base"
 CUTTER = "facebook/sam2.1-hiera-large"
-WALL, WINDOW, DOOR, BALCONY, HIDDEN, SKY = 0, 1, 2, 3, 10, 11
-SHOWN = {WALL: (200, 190, 170), WINDOW: (60, 110, 200), DOOR: (150, 80, 30), BALCONY: (230, 200, 40),
+WALL, WINDOW, DOOR, BALCONY, PASSAGE, HIDDEN, SKY = 0, 1, 2, 3, 4, 10, 11
+SHOWN = {WALL: (200, 190, 170), WINDOW: (60, 110, 200), DOOR: (150, 80, 30), BALCONY: (230, 200, 40), PASSAGE: (40, 40, 40),
          HIDDEN: (40, 160, 60), SKY: (255, 255, 255)}
 MODELS = {}
 
@@ -194,7 +200,7 @@ def classes(view, things):
     """Each pixel's class. Whatever hides the wall wins over the wall's own parts."""
     from facades import is_sky
     kind = np.full(view.shape[:2], WALL, np.uint8)
-    for name, value in (("balcony", BALCONY), ("window", WINDOW), ("door", DOOR)):
+    for name, value in (("balcony", BALCONY), ("archway", PASSAGE), ("window", WINDOW), ("door", DOOR)):
         for t in things:
             if t["name"] == name:
                 kind[t["pixels"]] = value
@@ -216,7 +222,7 @@ def coloured(kind):
 
 
 MATERIALS = {
-    "plaster": "a plastered wall of a house",
+    "plaster": "a wall of painted plaster or stucco",
     "brick": "a brick wall",
     "boards, lying": "a wall of horizontal wooden boards",
     "boards, standing": "a wall of vertical wooden boards",
@@ -224,16 +230,47 @@ MATERIALS = {
     "concrete": "a concrete wall",
 }
 JUDGE = "google/siglip-base-patch16-224"
-DRAWN = 24         # pixels per metre in the drawn facade
+DRAWN = 32         # pixels per metre in the drawn facade
 TRIM = 0.2         # metres round a window that may be trim and is not read as wall
 SAME = 0.6         # metres: two windows closer than this, in two photos, are one window
 SURE_OF_MATERIAL = 0.6  # below this the wall is drawn plain
+COLUMN = 0.8       # metres: windows whose middles differ less sideways stand above one another
+CLOSE_UP = 3       # times finer than PIXELS: the picture materials, frames and panes are read in
+SURROUND = 0.15    # metres of trim round a window, where it has trim
 ROW = 0.7          # metres: windows whose middles differ less in height are one row
 ENOUGH = 0.3       # share of a facade that must be seen for its windows to be believed
 
 
-def material(view, kind):
-    """What the wall is made of, judged on a few squares of bare wall, and how sure."""
+STRIPED = {"brick": (0, 0.06, 0.09), "boards, lying": (0, 0.09, 0.22), "boards, standing": (1, 0.09, 0.22)}
+GREY = 20          # how far apart red, green and blue may be in a grey
+STRIPES = 0.25     # how clearly courses or boards must repeat to be believed
+
+
+def stripes(square, across, shortest, longest):
+    """
+    How clearly a square of wall repeats itself at some distance between
+    shortest and longest metres: brick courses and boards do, plaster does
+    not. Lines lying (across 0) or standing (across 1). 0 is not at all,
+    1 is perfectly.
+    """
+    per_metre = PIXELS * CLOSE_UP
+    line = square.astype(float).sum(axis=2).mean(axis=1 - across)
+    smooth = np.convolve(line, np.ones(int(0.4 * per_metre)) / int(0.4 * per_metre), mode="same")
+    line = (line - smooth)[int(0.2 * per_metre):-int(0.2 * per_metre)]
+    if line.std() < 1e-6:
+        return 0.0
+    line = (line - line.mean()) / line.std()
+    lags = range(max(2, int(shortest * per_metre)), int(longest * per_metre) + 1)
+    return max(float((line[lag:] * line[:-lag]).mean()) for lag in lags)
+
+
+def material(close, kind, wall):
+    """
+    What the wall is made of, judged on a few squares of bare wall in the
+    close-up picture, and how sure. The judge sees brick in any rough wall,
+    so brick and boards are only believed where their courses are seen to
+    repeat; otherwise the best of the materials without a pattern is taken.
+    """
     m = models()
     torch = m["torch"]
     if "judge" not in m:
@@ -250,12 +287,26 @@ def material(view, kind):
                 squares.append((share, row, col))
     squares = sorted(squares, reverse=True)[:8]
     if not squares:
-        return None, 0.0
-    crops = [Image.fromarray(view[r:r + side, c:c + side]) for _, r, c in squares]
+        return None, 0.0, None
+    crops = [close[r * CLOSE_UP:(r + side) * CLOSE_UP, c * CLOSE_UP:(c + side) * CLOSE_UP] for _, r, c in squares]
     with torch.no_grad():
-        asked = m["judge_in"](text=list(MATERIALS.values()), images=crops, padding="max_length", return_tensors="pt").to(m["device"])
+        asked = m["judge_in"](text=list(MATERIALS.values()), images=[Image.fromarray(c) for c in crops],
+                              padding="max_length", return_tensors="pt").to(m["device"])
         share = torch.softmax(m["judge"](**asked).logits_per_image, dim=1).mean(dim=0).cpu().numpy()
-    return list(MATERIALS)[int(share.argmax())], float(share.max())
+    names = list(MATERIALS)
+    first = names[int(share.argmax())]
+    overruled = None
+    for n in np.argsort(-share):
+        name = names[n]
+        if name in STRIPED:
+            seen = float(np.median([stripes(c, *STRIPED[name]) for c in crops]))
+            if seen < STRIPES:
+                continue
+        if name in ("concrete", "sheet metal") and max(wall) - min(wall) > GREY:
+            continue  # bare concrete and metal are grey; a wall with a colour is painted
+        if name != first:
+            overruled = f"the wall looked most like {first}, but that did not hold up (no courses seen, or not grey): {name}"
+        return name, float(max(share[n], 1 - share[int(share.argmax())]) if name != first else share[n]), overruled
 
 
 def lit_colour(pixels):
@@ -275,13 +326,116 @@ def metres(box, tall):
     return [box[0] / PIXELS, (tall - box[3]) / PIXELS, (box[2] - box[0]) / PIXELS, (box[3] - box[1]) / PIXELS]
 
 
+def colour_groups(pixels, count=4, rounds=12):
+    """The few colours a heap of pixels is made of: each one's colour and share, darkest first."""
+    pixels = pixels.reshape(-1, 3).astype(float)
+    if len(pixels) > 40000:
+        pixels = pixels[::len(pixels) // 40000]
+    light = pixels.sum(axis=1)
+    centres = np.array([pixels[np.abs(light - q).argmin()] for q in np.percentile(light, np.linspace(8, 92, count))])
+    for _ in range(rounds):
+        nearest = ((pixels[:, None, :] - centres[None]) ** 2).sum(axis=2).argmin(axis=1)
+        centres = np.array([pixels[nearest == k].mean(axis=0) if (nearest == k).any() else centres[k] for k in range(count)])
+    share = np.bincount(nearest, minlength=count) / len(pixels)
+    order = np.argsort(centres.sum(axis=1))
+    return centres[order], share[order]
+
+
+def window_colours(pixels, wall):
+    """
+    A window's frame colour and, where it has one, the colour of the trim
+    round it. A window box holds glass (the darkest), frame, often trim,
+    and a little wall. A painted frame is the strongest colour that is not
+    the wall's; otherwise the frame is the lightest. Trim is light and
+    greyish, and neither the frame's colour nor the wall's.
+    """
+    centres, share = colour_groups(pixels, 5)
+    wall = np.array(wall, float)
+    # Glass is the darkest, and whatever is bluer than it is red: the sky mirrored in it.
+    rest = [(c, f) for c, f in zip(centres[1:], share[1:]) if f >= 0.06 and c[2] < c[0] + 15]
+    if not rest:
+        return [240, 240, 235], None
+    strong = lambda c: c.max() - c.min()
+    unlike = lambda a, b: np.abs(a - b).sum()
+    # A painted frame: enough pixels with a strong colour that is neither
+    # the wall's nor the sky's in the glass. Thin frames blur into what is
+    # beside them, so the frame's own colour is that of the strongest.
+    pixels = pixels.reshape(-1, 3).astype(float)
+    colourful = pixels.max(axis=1) - pixels.min(axis=1)
+    painted = pixels[(colourful >= 45) & (pixels[:, 2] < pixels[:, 0] + 15) & (np.abs(pixels - wall).sum(axis=1) >= 45)]
+    if len(painted) >= 0.04 * len(pixels):
+        strength = painted.max(axis=1) - painted.min(axis=1)
+        frame = np.median(painted[strength >= np.percentile(strength, 60)], axis=0)
+    else:
+        frame = max((c for c, _ in rest), key=lambda c: c.sum())
+    pale = [c for c, _ in rest if c.sum() > 560 and strong(c) < 40 and unlike(c, frame) > 80 and unlike(c, wall) > 35]
+    trim = max(pale, key=lambda c: c.sum()) if pale else None
+    return [int(v) for v in frame], [int(v) for v in trim] if trim is not None else None
+
+
+def panes_of(crops, frame):
+    """
+    How a window is divided: panes side by side, panes above one another,
+    and how far down from the top the crossbar sits. Read where lines of
+    the frame's colour cross the middle of the window.
+    """
+    across, up, bars = [], [], []
+    for crop in crops:
+        like = np.abs(crop.astype(int) - frame).sum(axis=2) < 90
+        high, wide = like.shape
+        if high < 20 or wide < 12:
+            continue
+
+        def lines(profile, low, top):
+            hit = profile[low:top] > 0.45
+            starts = np.nonzero(hit & ~np.r_[False, hit[:-1]])[0]
+            return len(starts), (low + starts[0] + 0.5 if len(starts) else None)
+
+        posts, _ = lines(like[int(high * 0.45):int(high * 0.85)].mean(axis=0), int(wide * 0.25), int(wide * 0.75))
+        cross, where = lines(like[:, int(wide * 0.2):int(wide * 0.8)].mean(axis=1), int(high * 0.18), int(high * 0.7))
+        across.append(min(posts, 2 if wide > 1.6 * PIXELS * CLOSE_UP else 1) + 1), up.append(min(cross, 1) + 1)
+        if where:
+            bars.append(where / high)
+    if not across:
+        return None
+    return [int(np.median(across)), int(np.median(up)), round(float(np.median(bars)), 2) if bars else 0.3]
+
+
+def bands_of(view, bare, wall, tall):
+    """
+    Mouldings that run along the wall: cornices, string courses. A level at
+    which the bare wall has another colour than the wall has otherwise.
+    Returns each one's height above the wall's foot, its thickness, colour.
+    """
+    other = np.zeros(tall, bool)
+    colour = np.zeros((tall, 3))
+    for row in range(tall):
+        pixels = view[row][bare[row]]
+        if len(pixels) > 0.12 * view.shape[1]:
+            colour[row] = np.median(pixels, axis=0)
+            other[row] = np.abs(colour[row] - wall).sum() > 45
+    bands, row = [], 0
+    while row < tall:
+        if other[row]:
+            end = row
+            while end + 1 < tall and other[end + 1:end + 4].any():
+                end += 1
+            thick = (end - row + 1) / PIXELS
+            if 0.12 <= thick <= 0.9:
+                bands.append({"at": round((tall - end - 1) / PIXELS, 2), "thick": round(thick, 2),
+                              "colour": [int(v) for v in np.median(colour[row:end + 1][other[row:end + 1]], axis=0)]})
+            row = end + 1
+        row += 1
+    return bands
+
+
 def apart(a, b, room=0.3):
     """Whether two boxes (left, bottom, width, height) keep clear of each other."""
     return (a[0] > b[0] + b[2] + room or b[0] > a[0] + a[2] + room
             or a[1] > b[1] + b[3] + room or b[1] > a[1] + a[3] + room)
 
 
-def read_wall(views, kinds, things, length, height, ground):
+def read_wall(views, kinds, things, length, height, ground, close):
     """
     A facade's numbers, read from its straightened photos: what it is made
     of, its colours, and where its windows and doors are. Nothing of the
@@ -377,65 +531,121 @@ def read_wall(views, kinds, things, length, height, ground):
             break
         plinth, plinth_colour = step * 0.25, lit_colour(view[base - int(step * 0.25 * PIXELS):base][kind[base - int(step * 0.25 * PIXELS):base] == WALL])
 
-    # Window frames: the rim of the window boxes in the first photo.
-    rims = []
-    for t in things[0]:
-        if t["name"] == "window":
-            l, u, r, d = t["box"]
-            rim = max(2, int(0.1 * (r - l)))
-            edge = np.zeros(kind.shape, bool)
-            edge[u:d, l:r] = True
-            edge[u + rim:d - rim, l + rim:r - rim] = False
-            rims.append(view[edge & t["pixels"]])
-    rims = np.concatenate(rims) if rims else np.zeros((0, 3))
-    frame = lit_colour(rims) if len(rims) > 50 else [240, 240, 235]
+    # What the windows are made of, and how they are divided, from the best photo.
+    crops = [close[t["box"][1] * CLOSE_UP:t["box"][3] * CLOSE_UP, t["box"][0] * CLOSE_UP:t["box"][2] * CLOSE_UP]
+             for t in things[0] if t["name"] == "window"]
+    frame, surround = window_colours(np.concatenate([c.reshape(-1, 3) for c in crops]), wall) if crops else ([240, 240, 235], None)
+    trim = surround or trim
+    panes = panes_of(crops, frame)
+    if panes is None:
+        panes = [2, 2, 0.3]
+        assumed.append("panes per window could not be read: two by two")
     door_colours = [view[t["box"][1]:t["box"][3], t["box"][0]:t["box"][2]].reshape(-1, 3) for t in things[0] if t["name"] == "door"]
     door = [int(v) for v in np.median(np.concatenate(door_colours), axis=0)] if door_colours else [90, 60, 40]
 
-    # Rows of windows, and the rows carried on behind whatever hid the wall.
+    # Mouldings along the wall. Above the ground floor's clutter only.
+    near = np.zeros(kind.shape, bool)
+    pad = int(TRIM * PIXELS)
+    for t in things[0]:
+        if t["name"] in ("window", "door", "archway"):
+            l, u, r, d = t["box"]
+            near[max(u - pad, 0):d + pad, max(l - pad, 0):r + pad] = True
+    bands = [b for b in bands_of(view, (kind == WALL) & ~near, np.array(wall, float), tall)
+             if max(ground) + 2.2 < b["at"] < height - ABOVE]
+    if bands:
+        assumed.append("mouldings run the whole length of the wall")
+
+    def street(x):
+        return float(ground[0] + (ground[1] - ground[0]) * x / length)
+
+    # Houses are built in rows and columns. Windows of one row sit at one
+    # height and are of one size; windows above one another are in line.
+    middle_y = lambda w: w["at"][1] + w["at"][3] / 2
+    middle_x = lambda w: w["at"][0] + w["at"][2] / 2
     rows = []
-    for w in sorted(windows, key=lambda w: w["at"][1]):
-        middle = w["at"][1] + w["at"][3] / 2
-        if rows and abs(middle - np.mean([v["at"][1] + v["at"][3] / 2 for v in rows[-1]])) < ROW:
+    for w in sorted(windows, key=middle_y):
+        if rows and abs(middle_y(w) - np.mean([middle_y(v) for v in rows[-1]])) < ROW:
             rows[-1].append(w)
         else:
             rows.append([w])
-    storey = None
-    if len(rows) >= 2:
-        levels = [np.mean([v["at"][1] for v in row]) for row in rows]
-        storey = round(float(np.median(np.diff(levels))), 2)
     if visible < ENOUGH:
-        assumed.append(f"under {ENOUGH:.0%} of the wall was seen: only material and colour are read, windows are standard")
-        windows, rows = [], []
-    pitches = []
+        assumed.append(f"under {ENOUGH:.0%} of the wall was seen: only material and colour are read, no windows")
+        rows = []
+    most = max((len(row) for row in rows), default=0)
+    real = [row for row in rows if len(row) >= max(2, min(3, most))]
+    alone = []
     for row in rows:
-        middles = sorted(w["at"][0] + w["at"][2] / 2 for w in row)
-        gaps = np.diff(middles)
-        if len(gaps):
-            least = gaps.min()
-            pitches.append(float(np.median(gaps / np.round(gaps / least))))
-    pitch = float(np.median(pitches)) if pitches else None
-    added = 0
+        if not any(row is r for r in real):
+            for w in row:  # a window on its own belongs to the nearest row, or was not a window
+                nearest = min(real, key=lambda r: abs(middle_y(w) - np.mean([middle_y(v) for v in r])), default=None)
+                if nearest is not None and abs(middle_y(w) - np.mean([middle_y(v) for v in nearest])) < 1.6:
+                    nearest.append(w)
+                elif w["photo"] == 0:
+                    alone.append(w)  # seen in the best photo, in no row: a shop window, a window over a door
+    columns = []
+    widths = [w["at"][2] for row in real for w in row]
+    beside = max(COLUMN, 1.3 * float(np.median(widths))) if widths else COLUMN   # two windows cannot stand closer
+    for x in sorted(middle_x(w) for row in real for w in row):
+        if columns and x - np.mean(columns[-1]) < beside:
+            columns[-1].append(x)
+        else:
+            columns.append([x])
+    columns = [float(np.mean(c)) for c in columns]
+    gaps = np.diff(columns)
+    pitch = float(np.median(gaps / np.maximum(np.round(gaps / gaps.min()), 1))) if len(gaps) else None
     if pitch and pitch > 1.0:
-        for row in rows:
-            width, high, low = (float(np.median([w["at"][i] for w in row])) for i in (2, 3, 1))
-            middles = [w["at"][0] + w["at"][2] / 2 for w in row]
-            for start, step in ((min(middles), -pitch), (max(middles), pitch)):
-                x = start + step
-                while pitch / 2 < x < length - pitch / 2:
-                    box = [round(x - width / 2, 2), round(low, 2), round(width, 2), round(high, 2)]
-                    if hidden_at(box) and all(apart(box, v["at"]) for v in windows):
-                        windows.append({"at": box, "photo": None, "assumed": True})
-                        added += 1
-                    x += step
-        if added:
-            assumed.append(f"{added} windows behind what hid the wall: the rows seen go on at the same distance ({pitch:.2f} m) and size")
-    for w in windows:  # panes are not read yet: by the window's size
-        w["panes"] = [2 if w["at"][2] > 0.9 else 1, 2 if w["at"][3] > 1.5 else 1]
+        # The columns go on at the same distance to both ends, and fill any gap between them.
+        every = list(columns)
+        for a, b in zip(columns[:-1], columns[1:]):
+            parts = int(round((b - a) / pitch))
+            every += [a + (b - a) * k / parts for k in range(1, parts)]
+        x = min(columns) - pitch
+        while x > pitch / 2:
+            every.append(x)
+            x -= pitch
+        x = max(columns) + pitch
+        while x < length - pitch / 2:
+            every.append(x)
+            x += pitch
+        columns = sorted(every)
+    windows, added, storeys = [], 0, []
+    for row in real:
+        low, high, width = (float(np.median([w["at"][i] for w in row])) for i in (1, 3, 2))
+        storeys.append(low)
+        taken = {}
+        for w in sorted(row, key=lambda w: (w["photo"], -w["at"][2])):
+            c = int(np.abs(np.array(columns) - middle_x(w)).argmin())
+            if c not in taken:
+                own = w["at"][2] if abs(w["at"][2] - width) > 0.35 * width else width
+                taken[c] = {"at": [round(columns[c] - own / 2, 2), round(low, 2), round(own, 2), round(high, 2)],
+                            "photo": w["photo"], "assumed": False}
+        for c, x in enumerate(columns):
+            box = [round(x - width / 2, 2), round(low, 2), round(width, 2), round(high, 2)]
+            if c not in taken and hidden_at(box):
+                taken[c] = {"at": box, "photo": None, "assumed": True}
+                added += 1
+        windows += [taken[c] for c in sorted(taken)]
+    windows += alone
+    if added:
+        assumed.append(f"{added} windows behind what hid the wall: rows and columns go on at the same distance ({pitch:.2f} m) and size")
     if windows:
-        assumed.append("panes per window are set by its size, not read")
+        assumed.append("windows of a row are level and of one size, windows above one another are in line")
+    storey = round(float(np.median(np.diff(sorted(storeys)))), 2) if len(storeys) >= 2 else None
 
-    kind_of, sure = material(views[0], kinds[0])
+    # Doors stand on the street and are equally tall.
+    if doors:
+        tall_door = float(np.median([d["at"][1] + d["at"][3] - street(d["at"][0] + d["at"][2] / 2) for d in doors]))
+        for d in doors:
+            foot = street(d["at"][0] + d["at"][2] / 2)
+            d["at"] = [d["at"][0], round(foot, 2), d["at"][2], round(tall_door, 2)]
+    passages = [{"at": [box[0], round(street(box[0] + box[2] / 2), 2), box[2],
+                        round(box[1] + box[3] - street(box[0] + box[2] / 2), 2)], "photo": k}
+                for box, k in boxes_of("archway", 12.0, 8.0, lowest=1.0)]
+    doors = [d for d in doors if all(apart(d["at"], q["at"], 0.0) for q in passages)]
+
+    kind_of, sure, overruled = material(close, kinds[0], wall)
+    if overruled:
+        assumed.append(overruled)
     if kind_of is None:
         kind_of, sure = "plaster", 0.0
         assumed.append("no bare stretch of wall large enough to judge the material: plaster")
@@ -447,7 +657,7 @@ def read_wall(views, kinds, things, length, height, ground):
         "material": kind_of, "material_sure": round(sure, 2),
         "colours": {"wall": wall, "trim": trim, "plinth": plinth_colour, "frame": frame, "door": door},
         "plinth": plinth, "ground": [round(float(v), 2) for v in ground], "storey": storey, "window_distance": round(pitch, 2) if pitch else None,
-        "windows": windows, "doors": doors,
+        "panes": panes, "windows": windows, "doors": doors, "passages": passages, "bands": bands,
         "photos_apart": [[round(float(v), 2) for v in m] for m in moves[1:]],
         "seen": round(visible, 2), "green_in_wall_colour": round(green, 4),
         "confidence": round(min(1.0, 0.2 + 0.8 * visible) * (0.6 + 0.4 * sure), 2),
@@ -483,6 +693,11 @@ def draw(facade):
         canvas += rng.normal(0, 3, (tall, wide, 1))
     else:
         canvas += rng.normal(0, 2.5, (tall, wide, 1))
+    canvas *= (0.95 + 0.05 * y / facade["height"])[..., None]   # a little darker towards the street
+    for band in facade["bands"]:
+        level = (y >= band["at"]) & (y < band["at"] + band["thick"])
+        canvas[level] = band["colour"]
+        canvas[(y >= band["at"] - 0.08) & (y < band["at"])] *= 0.85   # its shadow on the wall below
     if facade["plinth"]:
         street = facade["ground"][0] + (facade["ground"][1] - facade["ground"][0]) * x / facade["length"]
         canvas[y < street + facade["plinth"]] = colours["plinth"]
@@ -492,30 +707,51 @@ def draw(facade):
     def box(at, grow=0.0):
         return [(at[0] - grow) * DRAWN, tall - (at[1] + at[3] + grow) * DRAWN, (at[0] + at[2] + grow) * DRAWN, tall - (at[1] - grow) * DRAWN]
 
-    frame = tuple(colours["frame"])
+    def darker(colour, by):
+        return tuple(int(v * by) for v in colour)
+
+    for q in facade["passages"]:
+        l, t, r, b = box(q["at"])
+        for row in range(int(t), int(b) + 1):  # dark inside, some light on the ground
+            shade = ((row - t) / max(b - t, 1)) ** 3
+            pen.line([(l, row), (r, row)], fill=(int(30 + 60 * shade), int(30 + 58 * shade), int(34 + 54 * shade)))
+    frame, trim = tuple(colours["frame"]), colours["trim"] and tuple(colours["trim"])
+    across, up, bar = facade["panes"]
     for w in facade["windows"]:
         at = w["at"]
-        if colours["trim"]:
-            pen.rectangle(box(at, 0.12), fill=tuple(colours["trim"]))
+        if trim:
+            # trim round the window, a head over it and a sill under it, each casting a little shadow
+            pen.rectangle(box(at), fill=trim)
+            head = [at[0] - 0.1, at[1] + at[3], at[2] + 0.2, 0.14]
+            sill = [at[0] - 0.1, at[1] - 0.08, at[2] + 0.2, 0.08]
+            for part in (head, sill):
+                l, t, r, b = box(part)
+                pen.rectangle([l, t, r, b], fill=trim)
+                pen.line([(l, b + 1), (r, b + 1)], fill=darker(colours["wall"], 0.8), width=2)
+            at = [at[0] + SURROUND, at[1] + SURROUND * 0.6, at[2] - 2 * SURROUND, at[3] - SURROUND * 1.8]
+        else:
+            l, t, r, b = box([at[0] - 0.05, at[1] - 0.06, at[2] + 0.1, 0.06])
+            pen.rectangle([l, t, r, b], fill=darker(colours["wall"], 0.85))
         pen.rectangle(box(at), fill=frame)
-        across, up = w["panes"]
-        rim = 0.07
+        rim = 0.06
+        heights = [at[3]] if up == 1 else [at[3] * (1 - bar), at[3] * bar]
         for i in range(across):
             for j in range(up):
-                # an upper pane is a third of the window, as in a window with a transom
-                heights = [at[3]] if up == 1 else [at[3] * 0.68, at[3] * 0.32]
                 low = at[1] + sum(heights[:j])
                 pane = [at[0] + at[2] * i / across + rim, low + rim, at[2] / across - 2 * rim, heights[j] - 2 * rim]
                 l, t, r, b = box(pane)
                 for row in range(int(t), int(b) + 1):  # glass: dark, a little lighter towards the top
                     shade = 1 - (row - t) / max(b - t, 1)
-                    pen.line([(l, row), (r, row)], fill=(int(48 + 28 * shade), int(60 + 32 * shade), int(76 + 36 * shade)))
+                    pen.line([(l, row), (r, row)], fill=(int(44 + 30 * shade), int(56 + 36 * shade), int(72 + 42 * shade)))
+                pen.line([(l, t), (r, t)], fill=(24, 28, 36), width=2)   # the frame's shadow on the glass
+                pen.line([(l, t), (l, b)], fill=(30, 36, 46), width=1)
     for d in facade["doors"]:
-        pen.rectangle(box(d["at"], 0.08), fill=tuple(colours["trim"] or colours["frame"]))
+        pen.rectangle(box(d["at"], 0.08), fill=trim or frame)
         pen.rectangle(box(d["at"]), fill=tuple(colours["door"]))
         l, t, r, b = box(d["at"])
-        pen.rectangle([l + (r - l) * 0.15, t + (b - t) * 0.1, r - (r - l) * 0.15, t + (b - t) * 0.45],
-                      outline=tuple(int(v * 0.7) for v in colours["door"]))
+        line = darker(colours["door"], 0.7)
+        pen.rectangle([l + (r - l) * 0.15, t + (b - t) * 0.08, r - (r - l) * 0.15, t + (b - t) * 0.42], outline=line)
+        pen.rectangle([l + (r - l) * 0.15, t + (b - t) * 0.5, r - (r - l) * 0.15, t + (b - t) * 0.92], outline=line)
     return np.asarray(picture)
 
 
@@ -671,13 +907,16 @@ def main():
         kind[up[:, None] < street[None, :]] = HIDDEN
         Image.fromarray(coloured(kind)).save(out / f"wall{args.wall}-view{k}-mask.png")
         views.append(view), kinds.append(kind), found.append(things)
+        if k == 0:
+            close = straighten(images[k], cameras[n] + shift, camera_z[n], photos[n]["azimuth"] + turned, turn,
+                               w["start"], w["end"], top, bottom, PIXELS * CLOSE_UP)
         count = {n: sum(t["name"] == n for t in things) for n in PARTS + HIDES}
         print(f"view {k}: photo {photos[n]['id']}, {view.shape[1]}x{view.shape[0]}, "
               + ", ".join(f"{v} {n}" for n, v in count.items() if v))
 
     # The model's wall, without the strip kept above it. What is read above the wall is left out.
     height = top - ABOVE - bottom
-    facade = read_wall(views, kinds, found, w["length"], height + ABOVE, floor - bottom)
+    facade = read_wall(views, kinds, found, w["length"], height + ABOVE, floor - bottom, close)
     if facade is None:
         sys.exit("Too little of this wall is seen to read anything.")
     facade.update(
