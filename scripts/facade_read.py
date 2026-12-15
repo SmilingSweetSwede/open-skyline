@@ -27,9 +27,13 @@ A first test, one wall at a time, not yet used by scripts/mesh.py.
 All three models have Apache-2.0 weights. The numbers come from Panoramax
 photos, so the source and licence are kept with them.
 
-Not done yet: fitting each photo to the wall's corners and eaves (a photo
-can sit some metres off along the wall), panes read from the photo,
-passages through a house, balconies, walls no photo sees.
+Before any of that the wall's photos are fitted to it, all moved and turned
+in the same way: in a wider picture of each, the line where roof meets sky
+(not where a tree does) is laid against the surface model's roofs. The
+eaves give the distance to the wall, the corners the place along it.
+
+Not done yet: panes, frames and trim read from the photo, passages through
+a house, balconies, walls no photo sees.
 
 Input:  as scripts/facades.py. Photos are fetched at full size and kept in
         data/<area>/panoramax/sharp/.
@@ -112,10 +116,10 @@ def walls_seen(footprints, properties, cameras, area):
     return walls
 
 
-def straighten(image, camera, eye, azimuth, turn, start, end, top, bottom):
+def straighten(image, camera, eye, azimuth, turn, start, end, top, bottom, pixels=PIXELS):
     """The wall as seen from straight in front, cut out of a 360° photo: start on the left, top row first."""
     length = float(np.hypot(*(end - start)))
-    wide, tall = int(length * PIXELS), int((top - bottom) * PIXELS)
+    wide, tall = int(length * pixels), int((top - bottom) * pixels)
     along = (np.arange(wide) + 0.5) / wide
     up = top - (np.arange(tall) + 0.5) / tall * (top - bottom)
     dx = start[0] + (end[0] - start[0]) * along - camera[0]
@@ -444,6 +448,7 @@ def read_wall(views, kinds, things, length, height, ground):
         "colours": {"wall": wall, "trim": trim, "plinth": plinth_colour, "frame": frame, "door": door},
         "plinth": plinth, "ground": [round(float(v), 2) for v in ground], "storey": storey, "window_distance": round(pitch, 2) if pitch else None,
         "windows": windows, "doors": doors,
+        "photos_apart": [[round(float(v), 2) for v in m] for m in moves[1:]],
         "seen": round(visible, 2), "green_in_wall_colour": round(green, 4),
         "confidence": round(min(1.0, 0.2 + 0.8 * visible) * (0.6 + 0.4 * sure), 2),
         "assumed": assumed,
@@ -522,6 +527,77 @@ def side_by_side(view, kind, drawn):
     return np.vstack([view, gap, coloured(kind), gap, drawn])
 
 
+FIT_PIXELS = 20              # per metre, in the picture a photo is fitted by
+FIT_BESIDE = 8.0             # metres past each end of the wall that picture shows: the corners
+FIT_OVER = 8.0               # metres above the wall it shows: the eaves and the roof
+FIT_ALONG, FIT_ACROSS, FIT_TURN = 12.0, 5.0, 12.0   # how far a photo may be moved (metres) and turned (degrees)
+FIT_STEP = 0.5               # metres and degrees between the places tried
+FIT_REACH = 70.0             # metres: how far a roof is looked for
+FIT_CAP = 6.0                # degrees: one direction counts for no more than this
+FIT_FEWEST = 40              # directions with a roof against the sky needed to fit at all
+FIT_STAY = (0.03, 0.05)      # degrees of misfit a metre moved and a degree turned must earn
+
+
+def skyline_seen(kind, camera, eye, azimuth, turn, start, end, top, bottom):
+    """
+    Where roof meets sky in a straightened photo, as directions from the
+    camera: degrees right of the photo's own direction, and degrees above
+    the horizon. Only where a house meets the sky: a tree in front says
+    nothing about where the house is.
+    """
+    tall, wide = kind.shape
+    solid = kind != SKY
+    first = solid.argmax(axis=0)
+    open_above = ~solid[0] & solid.any(axis=0)
+    below = np.clip(first[None, :] + np.arange(1, 12)[:, None], 0, tall - 1)
+    house = (kind[below, np.arange(wide)[None, :]] != HIDDEN).mean(axis=0) > 0.8
+    columns = np.nonzero(open_above & house)[0]
+    columns = columns[::max(1, len(columns) // 240)]
+    along = (columns + 0.5) / wide
+    dx = start[0] + (end[0] - start[0]) * along - camera[0]
+    dy = start[1] + (end[1] - start[1]) * along - camera[1]
+    up = top - first[columns] / tall * (top - bottom)
+    off = (np.degrees(np.arctan2(dx, dy)) + turn - azimuth + 180) % 360 - 180
+    return off, np.degrees(np.arctan2(up - eye, np.hypot(dx, dy)))
+
+
+def fit_to_wall(seen, cameras, eyes, azimuths, turn, surface, grid, start, end):
+    """
+    Move and turn a wall's photos, all in the same way, until the roofs
+    they show against the sky are where the surface model has them: the
+    eaves give the distance to the wall, the corners the place along it.
+    The photos were taken seconds apart on one ride, so they are wrong
+    together, and one photo alone has too little roof to be placed by.
+    Returns what was changed, and each photo's misfit before and after in
+    degrees.
+    """
+    ahead = (end - start) / np.hypot(*(end - start))
+    out = np.array([ahead[1], -ahead[0]])
+    alongs = np.arange(-FIT_ALONG, FIT_ALONG + 0.01, FIT_STEP)
+    acrosses = np.arange(-FIT_ACROSS, FIT_ACROSS + 0.01, FIT_STEP)
+    turns = np.arange(-FIT_TURN, FIT_TURN + 0.01, FIT_STEP)
+    reach = np.arange(1.0, FIT_REACH, 0.5)
+    rays = []
+    for (off, rise), azimuth in zip(seen, azimuths):
+        bearing = np.radians(azimuth + turns[:, None] + off[None, :] - turn)
+        rays.append((np.sin(bearing)[..., None] * reach, np.cos(bearing)[..., None] * reach, rise))
+    miss = np.zeros((len(seen), len(alongs), len(acrosses), len(turns)), np.float32)
+    for i, a in enumerate(alongs):
+        for j, c in enumerate(acrosses):
+            for n, (east, north, rise) in enumerate(rays):
+                x, y = cameras[n] + a * ahead + c * out
+                col = np.clip(((x + east - grid.c) / grid.a).astype(int), 0, surface.shape[1] - 1)
+                row = np.clip(((grid.f - (y + north)) / grid.a).astype(int), 0, surface.shape[0] - 1)
+                model = np.degrees(np.arctan2(np.nan_to_num(surface[row, col] - eyes[n], nan=-100.0), reach)).max(axis=-1)
+                miss[n, i, j] = np.minimum(np.abs(np.maximum(model, 0) - rise[None, :]), FIT_CAP).mean(axis=1)
+    cost = (miss.mean(axis=0) + FIT_STAY[0] * (np.abs(alongs)[:, None, None] + np.abs(acrosses)[None, :, None])
+            + FIT_STAY[1] * np.abs(turns)[None, None, :])
+    i, j, k = np.unravel_index(cost.argmin(), cost.shape)
+    zero = (len(alongs) // 2, len(acrosses) // 2, len(turns) // 2)
+    return (float(alongs[i]), float(acrosses[j]), float(turns[k]),
+            alongs[i] * ahead + acrosses[j] * out), miss[:, zero[0], zero[1], zero[2]], miss[:, i, j, k]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
@@ -547,11 +623,44 @@ def main():
     w = walls[args.wall]
     floor = ground_heights(tifs, np.array([w["start"][0], w["end"][0]]), np.array([w["start"][1], w["end"][1]]))
     bottom, top = float(floor.min()), float(floor.max()) + w["height"] + ABOVE
+    # The surface model round the wall, to fit each photo by.
+    import rasterio
+    import rasterio.windows
+    reach = FIT_REACH + FAR + FIT_ALONG + 5
+    with rasterio.open(OUT / args.area / "surface.tif") as src:
+        window = rasterio.windows.from_bounds(
+            min(w["start"][0], w["end"][0]) - reach, min(w["start"][1], w["end"][1]) - reach,
+            max(w["start"][0], w["end"][0]) + reach, max(w["start"][1], w["end"][1]) + reach, src.transform,
+        ).round_offsets().round_lengths().intersection(rasterio.windows.Window(0, 0, src.width, src.height))
+        surface, grid = src.read(1, window=window), src.window_transform(window)
+    ahead = (w["end"] - w["start"]) / w["length"]
+    # First a wider picture of each photo, corners and roof included, to fit the photos by.
+    ends = w["start"] - ahead * FIT_BESIDE, w["end"] + ahead * FIT_BESIDE
     cache = SOURCE / args.area / "panoramax" / "sharp"
     cache.mkdir(exist_ok=True)
+    images, seen = [], []
+    for n in w["views"]:
+        images.append(sharp_picture(photos[n], cache))
+        wider = straighten(images[-1], cameras[n], camera_z[n], photos[n]["azimuth"], turn, *ends, top + FIT_OVER, bottom, FIT_PIXELS)
+        seen.append(skyline_seen(classes(wider, find_things(wider)), cameras[n], camera_z[n], photos[n]["azimuth"], turn,
+                                 *ends, top + FIT_OVER, bottom))
+    used = [k for k, (off, _) in enumerate(seen) if len(off) >= FIT_FEWEST]
+    shift, turned, fitted = np.zeros(2), 0.0, None
+    if used:
+        members = [w["views"][k] for k in used]
+        (along, across, turned, shift), before, after = fit_to_wall(
+            [seen[k] for k in used], cameras[members], camera_z[members], [photos[n]["azimuth"] for n in members],
+            turn, surface, grid, w["start"], w["end"])
+        fitted = {"along": along, "across": across, "turned": turned, "photos_fitted_by": len(used),
+                  "roofline_off_before": round(float(before.mean()), 2), "roofline_off_after": round(float(after.mean()), 2)}
+        print(f"photos moved {along:+.1f} m along the wall and {across:+.1f} m from it, turned {turned:+.1f}°; "
+              f"roofline off by {before.mean():.1f}° before, {after.mean():.1f}° after "
+              f"(each: {', '.join(f'{b:.1f} to {a:.1f}' for b, a in zip(before, after))})")
+    else:
+        print("too little roof against the sky to fit the photos by: used as they were")
     views, kinds, found = [], [], []
     for k, n in enumerate(w["views"]):
-        view = straighten(sharp_picture(photos[n], cache), cameras[n], camera_z[n], photos[n]["azimuth"], turn,
+        view = straighten(images[k], cameras[n] + shift, camera_z[n], photos[n]["azimuth"] + turned, turn,
                           w["start"], w["end"], top, bottom)
         Image.fromarray(view).save(out / f"wall{args.wall}-view{k}.jpg", quality=90)
         things = find_things(view)
@@ -574,7 +683,7 @@ def main():
     facade.update(
         building=w["building"], start=[round(float(v), 2) for v in w["start"]], end=[round(float(v), 2) for v in w["end"]],
         bottom=round(bottom, 2), height=round(height, 2),
-        photos=[photos[n]["id"] for n in w["views"]],
+        photos=[photos[n]["id"] for n in w["views"]], fitted=fitted,
         source=sorted({f"{photos[n]['by']} via Panoramax, {photos[n]['licence']}" for n in w["views"]}),
     )
     (out / f"wall{args.wall}.json").write_text(json.dumps(facade, indent=1))
