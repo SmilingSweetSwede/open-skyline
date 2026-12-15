@@ -28,7 +28,8 @@
 // and the aerial photo on roofs and ground, as 3D Tiles. Serve the repository
 // root (python3 -m http.server) and open /viewer/cesium.html.
 // Options in the address: ?area=uppsala (the folder under out/),
-// ?facades=colour (walls in one colour each) or ?facades=0 (none).
+// ?facades=colour (walls in one colour each) or ?facades=0 (none),
+// ?sharp=1 (finer squares sooner, slower to load).
 //
 // Nothing is fetched from Cesium ion: no account, no token, no globe imagery.
 // The model is the whole picture, on a plain dark globe.
@@ -65,7 +66,11 @@ viewer.scene.screenSpaceCameraController.zoomEventTypes = [
   Cesium.CameraEventType.PINCH
 ];
 
-Cesium.Cesium3DTileset.fromUrl(tileset).then((model) => {
+// A higher number fetches coarser squares: quicker to load, softer to look at.
+// ?sharp=1 gives Cesium's own default.
+const allowedError = new URLSearchParams(location.search).get('sharp') === '1' ? 16 : 32;
+
+Cesium.Cesium3DTileset.fromUrl(tileset, { maximumScreenSpaceError: allowedError }).then((model) => {
   viewer.scene.primitives.add(model);
   // ?view=heading,pitch,range in degrees and metres, and ?at=east,north in
   // metres from the model's middle, for a fixed starting point.

@@ -49,9 +49,9 @@ Footprints help where they exist. `surface.py` then sharpens the surface along e
 
 A map engine's terrain cannot stand a wall straight. A mesh of triangles can. `scripts/mesh.py` builds one from the same sources: the ground and trees as a grid over the surface model, each roof as triangles that follow the laser heights inside its footprint, and a straight wall along every footprint edge. The photo is laid on ground and roofs. Walls are one plain colour, since no source here sees them.
 
-The result is [3D Tiles](https://www.ogc.org/standards/3dtiles/), the open standard for large 3D models: squares of 1024 down to 128 m at four levels of detail, each one glTF file. `viewer/cesium.html` shows it with [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0), without a Cesium ion account. The same files can be shown with deck.gl or three.js.
+The result is [3D Tiles](https://www.ogc.org/standards/3dtiles/), the open standard for large 3D models: squares of 1024 down to 256 m at three levels of detail, each one glTF file. `--levels 4` adds a sharper fourth. `viewer/cesium.html` shows it with [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0), without a Cesium ion account. The same files can be shown with deck.gl or three.js.
 
-Six square kilometres of central Uppsala: 510 squares in 40 seconds, 330 MB, of which 3 MB is the overview a viewer needs before it shows anything. Positions are stored as 16-bit steps, with no further compression yet. Eaves are jagged where the laser is sparse, and trees are still spikes.
+Six square kilometres of central Uppsala: 126 squares in 40 seconds, 90 MB (330 MB with the fourth level), of which 3 MB is the overview a viewer needs before it shows anything. Positions are stored as 16-bit steps, with no further compression yet. Eaves are jagged where the laser is sparse, and trees are still spikes.
 
 ### Facades from street-level photos
 
@@ -61,7 +61,7 @@ The 3D model already knows where every wall stands, so the photos only have to s
 
 A photo's position and direction come from a phone-grade GPS and compass, and a few metres off puts the house next door on the wall. So each photo is first fitted to the model by its skyline: where the sky ends in the picture is compared with the skyline the surface model shows from the same spot, and the position and direction at which they agree best is used.
 
-A first test on one street in Uppsala, one bike ride of 74 photos: 197 pieces of wall got a picture, in 0.6 MB. The fit moved the photos by a median of 7 m and turned them 11° on average, and halved the skyline's error from 6° to 3°. After it, most pieces show their own facade from straight in front, and neighbouring pieces from different photos join up. What remains wrong: a strip of sky where the model's wall is taller than the real one, and trees or statues standing in front. The same pieces in one median colour each: `?facades=colour`. Expect facades only along photographed streets, and nothing for courtyards. Reconstructing shape from the photos (photogrammetry, Gaussian splatting) is not built.
+A first test on one street in Uppsala, one bike ride of 74 photos: 197 pieces of wall got a picture, in 0.1 MB at four pixels per metre. The fit moved the photos by a median of 7 m and turned them 11° on average, and halved the skyline's error from 6° to 3°. After it, most pieces show their own facade from straight in front, and neighbouring pieces from different photos join up. What remains wrong: a strip of sky where the model's wall is taller than the real one, and trees or statues standing in front. The same pieces in one median colour each: `?facades=colour`. Expect facades only along photographed streets, and nothing for courtyards. Reconstructing shape from the photos (photogrammetry, Gaussian splatting) is not built.
 
 ## Quick start (Sweden)
 

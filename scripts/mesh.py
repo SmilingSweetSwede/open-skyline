@@ -31,6 +31,9 @@ piece of the photo inside. CesiumJS, deck.gl and three.js can all show it.
   2       256 m   2 m    0.5 m per pixel   roofs and walls
   3       128 m   1 m    0.2 m per pixel   roofs and walls
 
+By default only levels 0 to 2 are built: a third of the size, and quick to
+build and to load. --levels 4 adds the finest one.
+
 The files are kept small, since a viewer shows nothing until the first ones
 have arrived: positions are stored as 16-bit steps of a centimetre or two
 within each square (KHR_mesh_quantization), and the coarsest level is a bare
@@ -92,6 +95,7 @@ LEVELS = [
     (128.0, 1.0, 0.2, 0.0, True),
 ]
 ROOT_ERROR = 128.0
+DEPTH = 3            # how many of the levels are built, set by --levels
 WALL_COLOUR = [0.80, 0.77, 0.71, 1.0]
 WALL_FOOT = 1.0      # metres a wall continues below the ground, so no gap shows on a slope
 A, F = 6378137.0, 1 / 298.257223563  # the WGS84 ellipsoid
@@ -313,6 +317,8 @@ def y_up(points):
 def square(level, west, south):
     """One square of the model and all finer squares inside it, as a tileset entry."""
     side, step, pixel, error, houses = LEVELS[level]
+    if level + 1 == DEPTH:
+        error = 0.0  # nothing finer to fetch
     east, north = west + side, south + side
 
     xs = np.arange(west, east + step / 2, step)
@@ -370,7 +376,7 @@ def square(level, west, south):
     everything = np.vstack(everything)
     low, high = everything.min(axis=0), everything.max(axis=0)
     children = []
-    if level + 1 < len(LEVELS):
+    if level + 1 < DEPTH:
         half = side / 2
         for dx in (0, half):
             for dy in (0, half):
@@ -403,11 +409,14 @@ def entry(tile):
 
 def main():
     global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
-    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS
+    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
     p.add_argument("--bbox", help="west,south,east,north in WGS84: build only this part of the area")
+    p.add_argument("--levels", type=int, default=DEPTH, choices=range(1, len(LEVELS) + 1),
+                   help="how many levels of detail to build: 3 is quick, 4 is sharpest")
     args = p.parse_args()
+    DEPTH = args.levels
 
     folder = SOURCE / args.area
     tiles = sorted((folder / "laser").glob("*.laz"))

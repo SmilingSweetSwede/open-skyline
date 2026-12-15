@@ -89,9 +89,9 @@ NEAR, FAR = 3.0, 30.0 # metres between camera and wall
 BEST = 10.0           # metres: the distance a wall is best seen from
 FLATTEST = 0.45       # cosine of the angle off straight-in-front beyond which a photo is not used
 CAMERA_HEIGHT = 2.0   # metres above ground: a camera on a helmet or a pole on a bike
-PIXELS = 10           # per metre of wall
+PIXELS = 4            # per metre of wall: enough to read windows and doors, and light to load
 OUTSIDE = 0.3         # metres the picture hangs in front of the model's own wall
-ATLAS = 2048          # pixels: side of the sheet the pieces' pictures are gathered on
+ATLAS = 1024          # pixels: side of the sheet the pieces' pictures are gathered on
 
 FIT_REACH = 8.0       # metres a photo's position may be moved
 FIT_TURN = 20.0       # degrees its direction may be turned
