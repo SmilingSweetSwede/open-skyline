@@ -49,9 +49,9 @@ Footprints help where they exist. `surface.py` then sharpens the surface along e
 
 A map engine's terrain cannot stand a wall straight. A mesh of triangles can. `scripts/mesh.py` builds one from the same sources: the ground and trees as a grid over the surface model, each roof as triangles that follow the laser heights inside its footprint, and a straight wall along every footprint edge. The photo is laid on ground and roofs. Walls are one plain colour, since no source here sees them.
 
-The result is [3D Tiles](https://www.ogc.org/standards/3dtiles/), the open standard for large 3D models: squares of 1024 down to 256 m at three levels of detail, each one glTF file. `--levels 4` adds a sharper fourth. `viewer/cesium.html` shows it with [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0), without a Cesium ion account. The same files can be shown with deck.gl or three.js.
+The result is [3D Tiles](https://www.ogc.org/standards/3dtiles/), the open standard for large 3D models: squares of 4096 down to 256 m at five levels of detail, each one glTF file. `--levels 6` adds a sharper sixth. The two coarsest levels are a whole town in 150 kB, so a viewer has something to show within a second. `viewer/cesium.html` shows it with [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0), without a Cesium ion account. The same files can be shown with deck.gl or three.js.
 
-Six square kilometres of central Uppsala: 126 squares in 40 seconds, 90 MB (330 MB with the fourth level), of which 3 MB is the overview a viewer needs before it shows anything. Positions are stored as 16-bit steps, with no further compression yet. Eaves are jagged where the laser is sparse, and trees are still spikes.
+Six square kilometres of central Uppsala: 102 squares in 40 seconds, 70 MB. Positions are stored as 16-bit steps, with no further compression yet. A roof's edge is evened out along each straight wall, since the laser's cells along an edge are its least reliable ones. Trees are still spikes.
 
 ### Facades from street-level photos
 
@@ -94,9 +94,10 @@ A country needs a fetch script that delivers three things to `data/<area>/`: bui
 ## Licences
 
 - **Code:** MIT, see [LICENSE](LICENSE). All libraries are permissive: CesiumJS (Apache 2.0), MapLibre GL JS, numpy, rasterio and shapely (BSD-3-Clause), laspy (BSD-2-Clause), lazrs, pyogrio and pyproj (MIT).
-- **Swedish data:** CC BY 4.0, ©Lantmäteriet. Not included in this repository. Anything you publish from it must name the product, "©Lantmäteriet", that it is processed, and the licence. The viewer does this.
+- **Swedish data:** CC BY 4.0, ©Lantmäteriet, which allows it to be part of a CC BY-SA model. Not included in this repository. Anything you publish from it must name the product, "©Lantmäteriet", that it is processed, and the licence. The viewer does this.
 - **Personal data:** Lantmäteriet states that the lidar and building data can contain personal data, and that whoever fetches it is responsible under GDPR. `heights.py` writes no identifiers from the source.
-- **Panoramax photos:** mostly CC BY-SA 4.0. A model with facades from them is share-alike for those walls, and its tileset says so. `mesh.py --no-facades` builds a model without them, CC BY only.
+- **3D models built with this repository:** CC BY-SA 4.0. That licence is chosen because Panoramax uses it: the street-level photos on the walls are CC BY-SA 4.0, and what is made from them must be shared on the same terms. It is used for every model built here, with or without facades, so that all of them can be mixed and built on under one set of terms. You may use, change and sell a model, as long as you name the sources and share your version under the same licence. Each model's `tileset.json` names its sources, and whoever shows it must show them.
+- **Panoramax photos:** mostly CC BY-SA 4.0, and only photos under CC BY-SA 4.0 or CC BY 4.0 are used. The photographers are named in the model.
 
 ## Related projects
 

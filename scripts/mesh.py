@@ -30,13 +30,21 @@ away and fine ones close by. Each square is one glTF file (.glb) with its
 piece of the photo inside. CesiumJS, deck.gl and three.js can all show it.
 
   level  square   grid   photo             houses
-  0      1024 m   8 m    2 m per pixel     part of the ground, as in surface.py
-  1       512 m   4 m    1 m per pixel     roofs and walls, outlines simplified
-  2       256 m   2 m    0.5 m per pixel   roofs and walls
-  3       128 m   1 m    0.2 m per pixel   roofs and walls
+  0      4096 m   32 m   8 m per pixel     part of the ground, as in surface.py
+  1      2048 m   16 m   4 m per pixel     part of the ground
+  2      1024 m   8 m    2 m per pixel     part of the ground
+  3       512 m   4 m    1 m per pixel     roofs and walls, outlines simplified
+  4       256 m   2 m    0.5 m per pixel   roofs and walls
+  5       128 m   1 m    0.2 m per pixel   roofs and walls
 
-By default only levels 0 to 2 are built: a third of the size, and quick to
-build and to load. --levels 4 adds the finest one.
+Levels 0 and 1 are there for the first second: a whole town in a file or two
+of some hundred kilobytes, so there is something to look at while the rest
+arrives. By default levels 0 to 4 are built. --levels 6 adds the finest one,
+which is more than three times the size of all the others together.
+
+A roof's edge is evened out along each straight wall. The laser's cells along
+an edge are the least reliable ones, half on the roof and half off it, and
+taken as they are they give every wall a saw-toothed top.
 
 The files are kept small, since a viewer shows nothing until the first ones
 have arrived: positions are stored as 16-bit steps of a centimetre or two
@@ -53,12 +61,13 @@ Input:  data/<area>/laser/*.laz, data/<area>/ground/*.tif and
         out/<area>/buildings.geojson from scripts/heights.py
 Output: out/<area>/tiles3d/tileset.json and its .glb files (not in git)
 
-License of the data: CC BY 4.0, ©Lantmäteriet (Byggnad Nedladdning, vektor;
-Laserdata Nedladdning, skog; Markhöjdmodell Nedladdning; Ortofoto
-Nedladdning). The model is a processed product and must say so where it is
-shown. With facades from Panoramax on it, the walls carry the photos'
-licence too, usually CC BY-SA 4.0: --no-facades builds the model without.
-The tileset says which applies.
+License of the model: CC BY-SA 4.0. That is the licence of the Panoramax
+photos on its walls, and it is used for every model built here, with or
+without facades, so that all of them can be mixed and built on under one set
+of terms. The Swedish data in it is ©Lantmäteriet (Byggnad Nedladdning,
+vektor; Laserdata Nedladdning, skog; Markhöjdmodell Nedladdning; Ortofoto
+Nedladdning), CC BY 4.0, processed here; the photographers are named in the
+tileset. Whoever shows the model must show what the tileset says.
 
 Usage, from the repository root:
   docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline \\
@@ -75,6 +84,7 @@ from pathlib import Path
 
 import laspy
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 import rasterio
 import shapely
 from pyproj import Transformer
@@ -95,13 +105,19 @@ OUT = REPO / "out"
 # viewer may accept before it fetches the level below, and whether houses are
 # built on their own or left as bumps in the ground. Coarsest first.
 LEVELS = [
+    (4096.0, 32.0, 8.0, 128.0, False),
+    (2048.0, 16.0, 4.0, 64.0, False),
     (1024.0, 8.0, 2.0, 32.0, False),
     (512.0, 4.0, 1.0, 16.0, True),
     (256.0, 2.0, 0.5, 8.0, True),
     (128.0, 1.0, 0.2, 0.0, True),
 ]
-ROOT_ERROR = 128.0
-DEPTH = 3            # how many of the levels are built, set by --levels
+ROOT_ERROR = 256.0
+DEPTH = 5            # how many of the levels are built, set by --levels
+TOGETHER = 2         # the level whose squares are built side by side, each with all below it
+EDGE = 256.0         # metres: the area built is widened to whole multiples of this
+EAVES = 3.0          # metres along a wall over which a roof's edge is evened out
+MODEL_LICENCE = "CC BY-SA 4.0"
 WALL_COLOUR = (204, 196, 181)  # a wall nobody has photographed
 SHEET = 512          # pixels: width of the sheet a square's wall pictures are gathered on
 WALL_FOOT = 1.0      # metres a wall continues below the ground, so no gap shows on a slope
@@ -110,6 +126,7 @@ A, F = 6378137.0, 1 / 298.257223563  # the WGS84 ellipsoid
 # Filled in by main() and read by the worker processes, which are forks of it.
 ROOF = REST = WHOLE = GROUND = TRANSFORM = CRS = TO_LONLAT = ORIGIN = AXES = TREE = FOLDER = None
 FOOTPRINTS = HEIGHTS = POINTS = PHOTOS = None
+BOUNDS = None        # west, south, east, north of the area built
 FACADES = None       # the walls that have a picture: their places, heights and pictures
 FACADES_OF = {}      # for each building, which of them are its own
 COLOUR_OF = {}       # for each building with a picture, its typical wall colour
@@ -179,6 +196,39 @@ def building(index, step):
             z = ROOF[r, c] if known.any() else np.full(len(xy), flat, np.float32)
             return np.where(np.isfinite(z), z, flat)
 
+        # The roof's edge, evened out along each straight stretch of wall:
+        # first the height most of the nearby edge reaches, which drops the
+        # cells that missed the roof, then a mean, which rounds what is left.
+        level = {}
+        reach = max(1, int(round(EAVES / step)))
+        for ring in [polygon.exterior, *polygon.interiors]:
+            xy = shapely.get_coordinates(ring)[:-1]
+            count = len(xy)
+            if count < 3:
+                continue
+            z = top(xy)
+            before, after = xy - np.roll(xy, 1, axis=0), np.roll(xy, -1, axis=0) - xy
+            turn = np.degrees(np.arctan2(before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0],
+                                         (before * after).sum(axis=1)))
+            corners = np.flatnonzero(np.abs(turn) > 15)
+            runs = [np.arange(count + 1) % count] if len(corners) == 0 else [
+                np.arange(c, c + ((corners[(k + 1) % len(corners)] - c) % count or count) + 1) % count
+                for k, c in enumerate(corners)
+            ]
+            total, times = np.zeros(count), np.zeros(count)
+            for run in runs:
+                windows = sliding_window_view(np.pad(z[run], reach, mode="edge"), 2 * reach + 1)
+                even = np.percentile(windows, 70, axis=1)
+                even = sliding_window_view(np.pad(even, reach, mode="edge"), 2 * reach + 1).mean(axis=1)
+                np.add.at(total, run, even)
+                np.add.at(times, run, 1)
+            for (x, y), value in zip(xy, total / np.maximum(times, 1)):
+                level[(x, y)] = value
+
+        def top_or_edge(xy):
+            z = top(xy)
+            return np.array([level.get((x, y), z[n]) for n, (x, y) in enumerate(xy)])
+
         triangles = shapely.get_coordinates(
             shapely.get_parts(shapely.delaunay_triangles(shapely.multipoints(points)))
         ).reshape(-1, 4, 2)[:, :3]
@@ -187,12 +237,12 @@ def building(index, step):
         if len(triangles):
             # Each corner once, and the triangles as numbers into that list.
             corners, which = np.unique(triangles, axis=0, return_inverse=True)
-            roof_points.append((np.column_stack([corners, top(corners)]), which.ravel()))
+            roof_points.append((np.column_stack([corners, top_or_edge(corners)]), which.ravel()))
 
         for ring in [polygon.exterior, *polygon.interiors]:
             xy = shapely.get_coordinates(ring)
             a, b = xy[:-1], xy[1:]
-            za, zb = top(a), top(b)
+            za, zb = top_or_edge(a), top_or_edge(b)
             ra, ca = cell_of(a[:, 0], a[:, 1])
             rb, cb = cell_of(b[:, 0], b[:, 1])
             ga, gb = GROUND[ra, ca] - WALL_FOOT, GROUND[rb, cb] - WALL_FOOT
@@ -271,14 +321,14 @@ def wall_sheet(pictures, places, colours, coarse):
 
 def photo(west, south, east, north, pixel):
     """The orthophoto over one square as a JPEG, or None where there is none."""
-    size = int(round((east - west) / pixel))
+    wide, tall = int(round((east - west) / pixel)), int(round((north - south) / pixel))
     grid = from_origin(west, north, pixel, pixel)
-    image = np.zeros((3, size, size), np.uint8)
+    image = np.zeros((3, tall, wide), np.uint8)
     for path, (w, s, e, n) in PHOTOS:
         if e <= west or w >= east or n <= south or s >= north:
             continue
         with rasterio.open(path) as src, WarpedVRT(
-            src, crs=CRS, transform=grid, width=size, height=size,
+            src, crs=CRS, transform=grid, width=wide, height=tall,
             resampling=Resampling.average if pixel > 0.3 else Resampling.bilinear,
         ) as vrt:
             part = vrt.read([1, 2, 3])
@@ -376,15 +426,23 @@ def y_up(points):
     return np.column_stack([points[:, 0], points[:, 2], -points[:, 1]]).astype(np.float32)
 
 
-def square(level, west, south):
-    """One square of the model and all finer squares inside it, as a tileset entry."""
+def square(level, west, south, children=None):
+    """
+    One square of the model as a tileset entry, with all finer squares inside
+    it: the ones given, or else built here.
+    """
     side, step, pixel, error, houses = LEVELS[level]
     if level + 1 == DEPTH:
         error = 0.0  # nothing finer to fetch
     east, north = west + side, south + side
+    # Only the part of the square that lies in the area is built.
+    left, low_edge = max(west, BOUNDS[0]), max(south, BOUNDS[1])
+    right, high_edge = min(east, BOUNDS[2]), min(north, BOUNDS[3])
+    if right <= left or high_edge <= low_edge:
+        return None
 
-    xs = np.arange(west, east + step / 2, step)
-    ys = np.arange(south, north + step / 2, step)
+    xs = np.arange(left, right + step / 2, step)
+    ys = np.arange(low_edge, high_edge + step / 2, step)
     gx, gy = np.meshgrid(xs, ys)
     row, col = cell_of(gx.ravel(), gy.ravel())
     gz = (REST if houses else WHOLE)[row, col]
@@ -415,7 +473,8 @@ def square(level, west, south):
         wall_colours += [np.tile(COLOUR_OF.get(i, WALL_COLOUR), (len(q), 1)) for q in pictures]
 
     points = np.vstack(points)
-    uv = np.column_stack([(points[:, 0] - west) / side, (north - points[:, 1]) / side]).astype(np.float32)
+    uv = np.column_stack([(points[:, 0] - left) / (right - left),
+                          (high_edge - points[:, 1]) / (high_edge - low_edge)]).astype(np.float32)
     surface = local(points[:, 0], points[:, 1], points[:, 2])
     everything = [surface]
     if wall_points:
@@ -435,28 +494,27 @@ def square(level, west, south):
     target.write_bytes(glb(
         y_up(surface), uv, np.concatenate(index),
         y_up(walls), wall_uv, wall_index,
-        photo(west, south, east, north, pixel), wall_image,
+        photo(left, low_edge, right, high_edge, pixel), wall_image,
     ))
 
     everything = np.vstack(everything)
     low, high = everything.min(axis=0), everything.max(axis=0)
-    children = []
-    if level + 1 < DEPTH:
-        half = side / 2
-        for dx in (0, half):
-            for dy in (0, half):
-                child = square(level + 1, west + dx, south + dy)
-                if child:
-                    children.append(child)
-                    low = np.minimum(low, child["low"])
-                    high = np.maximum(high, child["high"])
+    if children is None:
+        children = []
+        if level + 1 < DEPTH:
+            half = side / 2
+            children = [c for dx in (0, half) for dy in (0, half)
+                        if (c := square(level + 1, west + dx, south + dy))]
+    for child in children:
+        low = np.minimum(low, child["low"])
+        high = np.maximum(high, child["high"])
     return {"uri": name, "error": error, "low": low, "high": high, "children": children,
             "bytes": target.stat().st_size + sum(c["bytes"] for c in children),
             "files": 1 + sum(c["files"] for c in children)}
 
 
-def top_square(corner):
-    return square(0, *corner)
+def side_by_side(corner):
+    return corner, square(TOGETHER, *corner)
 
 
 def box_of(low, high):
@@ -474,12 +532,12 @@ def entry(tile):
 
 def main():
     global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
-    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES
+    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
     p.add_argument("--bbox", help="west,south,east,north in WGS84: build only this part of the area")
-    p.add_argument("--levels", type=int, default=DEPTH, choices=range(1, len(LEVELS) + 1),
-                   help="how many levels of detail to build: 3 is quick, 4 is sharpest")
+    p.add_argument("--levels", type=int, default=DEPTH, choices=range(TOGETHER + 1, len(LEVELS) + 1),
+                   help="how many levels of detail to build, from the coarsest: 5 is quick, 6 is sharpest")
     p.add_argument("--no-facades", action="store_true",
                    help="plain walls, also where scripts/facades.py has made pictures")
     args = p.parse_args()
@@ -507,7 +565,7 @@ def main():
     POINTS = shapely.get_coordinates(shapely.point_on_surface(FOOTPRINTS))
     TREE = shapely.STRtree(FOOTPRINTS)
 
-    notice = ("©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; "
+    notice = (f"{MODEL_LICENCE}. Made from: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; "
               "Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0")
     facades = OUT / args.area / "facades.npz"
     if facades.exists() and not args.no_facades:
@@ -538,6 +596,8 @@ def main():
         w, s, e, n = (float(v) for v in args.bbox.split(","))
         xs, ys = Transformer.from_crs(4326, CRS, always_xy=True).transform([w, w, e, e], [s, n, s, n])
         west, south, east, north = max(west, min(xs)), max(south, min(ys)), min(east, max(xs)), min(north, max(ys))
+    BOUNDS = (np.floor(west / EDGE) * EDGE, np.floor(south / EDGE) * EDGE,
+              np.ceil(east / EDGE) * EDGE, np.ceil(north / EDGE) * EDGE)
 
     TO_LONLAT = Transformer.from_crs(CRS, 4326, always_xy=True)
     lon, lat = TO_LONLAT.transform((west + east) / 2, (south + north) / 2)
@@ -555,15 +615,23 @@ def main():
         shutil.rmtree(FOLDER)
     FOLDER.mkdir(parents=True)
 
-    side = LEVELS[0][0]
+    side = LEVELS[TOGETHER][0]
     corners = [
         (x, y)
-        for x in np.arange(np.floor(west / side) * side, east, side)
-        for y in np.arange(np.floor(south / side) * side, north, side)
+        for x in np.arange(np.floor(BOUNDS[0] / side) * side, BOUNDS[2], side)
+        for y in np.arange(np.floor(BOUNDS[1] / side) * side, BOUNDS[3], side)
     ]
     fork = multiprocessing.get_context("fork")
     with fork.Pool(min(8, os.cpu_count() or 1)) as pool:
-        tops = [t for t in pool.map(top_square, corners, chunksize=1) if t]
+        tops = {corner: tile for corner, tile in pool.map(side_by_side, corners, chunksize=1) if tile}
+    # The coarser squares above them, each over the four it covers.
+    for level in range(TOGETHER - 1, -1, -1):
+        side = LEVELS[level][0]
+        groups = {}
+        for (x, y), tile in tops.items():
+            groups.setdefault((np.floor(x / side) * side, np.floor(y / side) * side), []).append(tile)
+        tops = {corner: square(level, *corner, children=inside) for corner, inside in groups.items()}
+    tops = [tile for tile in tops.values() if tile]
     if not tops:
         sys.exit("Nothing to build in that area.")
 
