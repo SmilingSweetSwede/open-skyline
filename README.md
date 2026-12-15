@@ -86,7 +86,9 @@ The 3D model already knows where every wall stands, so the photos only have to s
 
 A photo's position and direction come from a phone-grade GPS and compass, and a few metres off puts the house next door on the wall. So the photos are first fitted to the model by their skylines: where the sky ends in a picture is compared with the skyline the surface model shows from the same spot. The photos of one ride are fitted together, since they are wrong in the same way: one shift along the ride, one sideways and one turn for all of them, and then a small correction per photo that it shares with its neighbours.
 
-Each wall's photos are then fitted once more, to that wall: moved and turned together until the roofline they show against the sky, trees left out, lies where the surface model has the wall's eaves and corners. Without it a picture sits a few metres off, and shows the sky or the house next door at a corner.
+Better still, `scripts/match_photos.py` matches the photos to each other with COLMAP (structure from motion): it finds the same corners and windows in neighbouring photos and works out where each photo was taken and which way it faced, to within centimetres of the others. The ride is then laid on its GPS track standing upright, and fitted to the skylines as one stiff piece. COLMAP may split a ride into pieces it cannot join; each piece is fitted on its own. On the test ride: 69 of 74 photos in four pieces, typically 1–2 m from their GPS, leaning under 0.6°, all four pieces 5–9 m west of the GPS track, CPU only, about 11 minutes.
+
+Photos that were not matched are fitted once more per wall, to that wall: moved and turned together until the roofline they show against the sky, trees left out, lies where the surface model has the wall's eaves and corners. Without either a picture sits a few metres off, and shows the sky or the house next door at a corner.
 
 The pictures are painted straight onto the model's own walls by `scripts/mesh.py`, so a facade is the surface of the house, not a sign hung in front of it. The house's other walls take the typical colour of its photographed ones. A wall is shown from one photo as far as possible, because every change of photo along a wall is a seam that never quite joins. Where the model's wall reaches above the real eaves the photo shows sky, and the picture is cut there.
 
@@ -107,6 +109,7 @@ docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/surface.py   # optional, for ?surface=1
 
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofshapes.py   # roof shapes, for mesh.py
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/match_photos.py --bbox 17.630,59.856,17.640,59.860   # optional, places the photos exactly
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/facades.py --bbox 17.630,59.856,17.640,59.860   # optional, wall pictures from Panoramax
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/mesh.py --bbox 17.615,59.850,17.652,59.867   # optional, for viewer/cesium.html
 

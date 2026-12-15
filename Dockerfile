@@ -8,4 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libexpat1 \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir \
     numpy==2.* "laspy[lazrs]==2.*" shapely==2.* pyogrio rasterio pyproj
+# For scripts/match_photos.py: COLMAP's structure from motion (BSD-3-Clause).
+# Its panorama pipeline cuts the 360° pictures up with OpenCV (Apache-2.0) and
+# Pillow (MIT-CMU).
+RUN pip install --no-cache-dir pycolmap==4.2.1 opencv-python-headless pillow
 WORKDIR /repo

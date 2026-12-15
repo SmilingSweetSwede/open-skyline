@@ -269,6 +269,54 @@ def fit_ride(pictures, places, azimuths, surface, grid, tifs, turn):
     return new_places, new_azimuths, (alongs[whole[0]], acrosses[whole[1]], turns[whole[2]]), before, float(np.mean(after))
 
 
+STIFF_REACH = 14            # metres round its place that each photo of a matched ride is tried at
+STIFF_MOVE = 9              # metres the ride as a whole may be moved, each way
+STIFF_TURN = 6.0            # degrees it may be turned
+STIFF_SIZES = (0.97, 0.98, 0.99, 1.0, 1.01, 1.02, 1.03)   # and how much it may shrink or grow
+
+
+def fit_stiff(pictures, places, azimuths, surface, grid, tifs, turn):
+    """
+    A ride whose photos have been matched to each other (scripts/match_photos.py),
+    fitted to the model as one stiff piece: the photos' places relative to
+    each other are right to within centimetres, so the ride is only moved,
+    turned about its middle and sized as a whole, until all its skylines
+    agree best with the model. Returns the new places and directions, what
+    was done (east, north, turned, size), and the skyline's error before
+    and after.
+    """
+    count = len(places)
+    steps = np.arange(-STIFF_REACH, STIFF_REACH + 1.0)
+    east, north = (v.ravel() for v in np.meshgrid(steps, steps, indexing="ij"))
+    turns = fit_turns()
+    miss = np.stack([
+        misses(pictures(n), places[n] + np.column_stack([east, north]), azimuths[n], surface, grid, tifs, turn)
+        .reshape(len(steps), len(steps), len(turns)) for n in range(count)
+    ])
+    middle = places.mean(axis=0)
+    out = places - middle
+    moves = np.arange(-STIFF_MOVE, STIFF_MOVE + 1.0)
+    which = np.arange(count)[:, None, None]
+    best = (np.inf,)
+    for size in STIFF_SIZES:
+        for k in np.nonzero(np.abs(turns) <= STIFF_TURN)[0]:
+            angle = np.radians(turns[k])   # clockwise, as compass directions run
+            turned = size * np.column_stack([out[:, 0] * np.cos(angle) + out[:, 1] * np.sin(angle),
+                                             -out[:, 0] * np.sin(angle) + out[:, 1] * np.cos(angle)]) - out
+            i = np.rint(turned[:, 0, None, None] + moves[None, :, None] + STIFF_REACH).astype(int)
+            j = np.rint(turned[:, 1, None, None] + moves[None, None, :] + STIFF_REACH).astype(int)
+            inside = (i >= 0) & (i < len(steps)) & (j >= 0) & (j < len(steps))
+            cost = np.where(inside, miss[which, np.clip(i, 0, len(steps) - 1), np.clip(j, 0, len(steps) - 1), k], FIT_CAP).mean(axis=0)
+            a, b = np.unravel_index(cost.argmin(), cost.shape)
+            if cost[a, b] < best[0]:
+                best = (float(cost[a, b]), moves[a], moves[b], k, size, turned)
+    after, by_east, by_north, k, size, turned = best
+    zero = len(steps) // 2
+    before = float(miss[:, zero, zero, len(turns) // 2].mean())
+    new = places + turned + [by_east, by_north]
+    return new, np.array(azimuths, float) + turns[k], (float(by_east), float(by_north), float(turns[k]), size), before, after
+
+
 def ground_heights(tifs, x, y):
     heights = np.full(len(x), np.nan)
     for tif in tifs:
@@ -484,6 +532,13 @@ def fitted_cameras(area, bbox, sequence=None):
     cx, cy = to_grid.transform([q["lon"] for q in photos], [q["lat"] for q in photos])
     cameras = np.column_stack([cx, cy])
     print(f"{len(photos)} photos in the catalogue for this area")
+    # Photos matched to each other have better places and directions than the recorded ones.
+    stored = out / "cameras.json"
+    matched = json.loads(stored.read_text()) if stored.exists() else {}
+    for n, q in enumerate(photos):
+        if q["id"] in matched:
+            cameras[n] = matched[q["id"]]["x"], matched[q["id"]]["y"]
+            q["azimuth"], q["matched"] = matched[q["id"]]["azimuth"], matched[q["id"]].get("piece", 0) + 1
 
     # Fit the photos to the model by their skylines, one ride at a time.
     cache = folder / "panoramax"
@@ -498,6 +553,22 @@ def fitted_cameras(area, bbox, sequence=None):
         grid = src.window_transform(window)
     for ride in sorted({q["ride"] for q in photos}):
         members = sorted((n for n, q in enumerate(photos) if q["ride"] == ride), key=lambda n: photos[n]["time"])
+        stiff = [n for n in members if photos[n].get("matched")]
+        if len(stiff) >= FIT_FEWEST:
+            # COLMAP may have split the ride into pieces it could not join: each is stiff on its own.
+            for piece in sorted({photos[n]["matched"] for n in stiff}):
+                group = [n for n in stiff if photos[n]["matched"] == piece]
+                places, azimuths, (east, north, turned, size), before, after = fit_stiff(
+                    lambda n: picture(photos[group[n]], cache), cameras[group],
+                    [photos[n]["azimuth"] for n in group], surface, grid, tifs, turn)
+                cameras[group] = places
+                for n, azimuth in zip(group, azimuths):
+                    photos[n]["azimuth"] = float(azimuth)
+                print(f"ride {ride[:8]} piece {piece - 1}: {len(group)} photos matched to each other; moved {east:+.0f} m east "
+                      f"and {north:+.0f} m north, turned {turned:+.1f}°, sized {size:.2f}; skyline off by {before:.1f}° before, {after:.1f}° after")
+            for n in set(members) - set(stiff):
+                cameras[n] = np.nan   # not matched: not used beside photos that are
+            continue
         if len(members) < FIT_FEWEST:
             print(f"ride {ride[:8]}: {len(members)} photos, too few to fit, used as recorded")
             continue
@@ -588,6 +659,8 @@ def main():
         if np.hypot(*(b - a)) < WALL_SHORTEST or not np.isfinite(floor[own]).all():
             continue
         views = list(dict.fromkeys(pieces[n][4] for n in own))
+        if photos[views[0]].get("matched"):
+            continue  # matched photos are in place already, and stay in step with each other
         middle = (a + b) / 2
         for n in np.argsort(np.hypot(*(cameras - middle).T)):   # and the photos taken next to them
             if len(views) >= WALL_VIEWS:
