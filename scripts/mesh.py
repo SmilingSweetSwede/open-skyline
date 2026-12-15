@@ -530,8 +530,8 @@ def main():
                    help="how many levels of detail to build, from the coarsest: 5 is quick, 6 is sharpest")
     p.add_argument("--no-facades", action="store_true",
                    help="plain walls, also where scripts/facades.py has made pictures")
-    p.add_argument("--photo-facades", action="store_true",
-                   help="lay the photos themselves on the walls, even where drawn facades exist")
+    p.add_argument("--drawn-facades", action="store_true",
+                   help="use the facades drawn by scripts/facade_read.py (a trial) in place of the photos")
     args = p.parse_args()
     DEPTH = args.levels
 
@@ -567,11 +567,9 @@ def main():
         print(f"roof shapes from {shapes.relative_to(REPO)}")
     else:
         print("no roofs.json: roofs follow the laser cells as they are (scripts/roofshapes.py makes it)")
-    # Facades drawn from what was read in the photos (scripts/facade_read.py)
-    # go before the photos themselves (scripts/facades.py).
-    facades = OUT / args.area / "facades-drawn.npz"
-    if not facades.exists() or args.photo_facades:
-        facades = OUT / args.area / "facades.npz"
+    # The photos themselves (scripts/facades.py), or on request facades
+    # drawn from what was read in them (scripts/facade_read.py, a trial).
+    facades = OUT / args.area / ("facades-drawn.npz" if args.drawn_facades else "facades.npz")
     if facades.exists() and not args.no_facades:
         with np.load(facades) as stored:
             table, pixels = stored["walls"], stored["pixels"]

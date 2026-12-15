@@ -38,6 +38,12 @@ wall. So every photo is first fitted to the model by its skyline:
     jump. Fitted one by one, two neighbours can land at different distances
     from the same wall, and their pictures of it differ in size.
 
+The ride's fit still leaves a photo a few metres off, which shows at every
+corner. So each wall's photos, the ones used on it and their neighbours on
+the ride, are fitted once more to that wall: the line where its roof meets
+the sky, trees left out, is laid against the surface model. The eaves give
+the distance to the wall, the corners the place along it.
+
 A wall is shown from one photo as far as possible, since every change of
 photo along a wall is a seam. Where the model's wall reaches above the real
 eaves the photo shows sky, and the picture is cut there. Trees, cars and
@@ -272,11 +278,147 @@ def ground_heights(tifs, x, y):
     return heights
 
 
+WALL_PIXELS = 20             # per metre, in the picture a wall's photos are fitted by
+WALL_BESIDE = 8.0            # metres past each end of the wall that picture shows: the corners
+WALL_OVER = 8.0              # metres above the wall it shows: the eaves and the roof
+WALL_ALONG, WALL_ACROSS, WALL_TURN = 12.0, 5.0, 12.0   # how far a wall's photos may be moved (metres) and turned (degrees)
+WALL_REACH = 70.0            # metres: how far a roof is looked for
+WALL_CAP = 6.0               # degrees: one direction counts for no more than this
+WALL_FEWEST = 40             # directions with a roof against the sky needed to fit at all
+WALL_STAY = (0.03, 0.05)     # degrees of misfit a metre moved and a degree turned must earn
+WALL_VIEWS = 3               # photos a wall is fitted by, at most
+WALL_SHORTEST = 6.0          # metres: shorter walls are not fitted on their own
+
+
+def straighten(image, camera, eye, azimuth, turn, start, end, top, bottom, pixels):
+    """
+    The wall as seen from straight in front, cut out of a 360° photo (rows,
+    columns, colours): start on the left, top row first.
+    """
+    length = float(np.hypot(*(end - start)))
+    wide, tall = int(length * pixels), int((top - bottom) * pixels)
+    along = (np.arange(wide) + 0.5) / wide
+    up = top - (np.arange(tall) + 0.5) / tall * (top - bottom)
+    dx = start[0] + (end[0] - start[0]) * along - camera[0]
+    dy = start[1] + (end[1] - start[1]) * along - camera[1]
+    bearing = np.degrees(np.arctan2(dx, dy)) + turn
+    rise = np.degrees(np.arctan2(up[:, None] - eye, np.hypot(dx, dy)[None, :]))
+    off = (bearing - azimuth + 180) % 360 - 180
+    high, across = image.shape[:2]
+    u = np.clip(((off / 360 + 0.5) * across).astype(int), 0, across - 1)
+    v = np.clip(((0.5 - rise / 180) * high).astype(int), 0, high - 1)
+    return image[v, u[None, :].repeat(tall, axis=0)]
+
+
+def sky_and_green(view):
+    """
+    In a straightened photo: what is sky, and what is leaves. Sky is only
+    what is open to the top of the picture: white trim and sunlit plaster
+    are as bright as cloud, but have house above them. Leaves are whatever
+    is greener than it is red or blue.
+    """
+    bright = is_sky(view.transpose(2, 0, 1))
+    sky = bright & (np.cumsum(~bright, axis=0) < 8)
+    red, green, blue = (view[..., k].astype(np.int16) for k in range(3))
+    return sky, (green >= red) & (green >= blue) & (green - np.minimum(red, blue) > 6) & ~sky
+
+
+def skyline_seen(sky, hidden, camera, eye, azimuth, turn, start, end, top, bottom):
+    """
+    Where roof meets sky in a straightened photo, as directions from the
+    camera: degrees right of the photo's own direction, and degrees above
+    the horizon. Only where a house meets the sky: a tree in front (hidden)
+    says nothing about where the house is.
+    """
+    tall, wide = sky.shape
+    solid = ~sky
+    first = solid.argmax(axis=0)
+    open_above = ~solid[0] & solid.any(axis=0)
+    below = np.clip(first[None, :] + np.arange(1, 12)[:, None], 0, tall - 1)
+    house = (~hidden[below, np.arange(wide)[None, :]]).mean(axis=0) > 0.8
+    columns = np.nonzero(open_above & house)[0]
+    columns = columns[::max(1, len(columns) // 120)]
+    along = (columns + 0.5) / wide
+    dx = start[0] + (end[0] - start[0]) * along - camera[0]
+    dy = start[1] + (end[1] - start[1]) * along - camera[1]
+    up = top - first[columns] / tall * (top - bottom)
+    off = (np.degrees(np.arctan2(dx, dy)) + turn - azimuth + 180) % 360 - 180
+    return off, np.degrees(np.arctan2(up - eye, np.hypot(dx, dy)))
+
+
+def fit_to_wall(seen, cameras, eyes, azimuths, turn, surface, grid, start, end):
+    """
+    Move and turn a wall's photos, all in the same way, until the roofs
+    they show against the sky are where the surface model has them: the
+    eaves give the distance to the wall, the corners the place along it.
+    The photos were taken seconds apart on one ride, so they are wrong
+    together, and one photo alone has too little roof to be placed by.
+    Tried a metre and a degree apart first, then half as far round the best.
+    Returns what was changed, and each photo's misfit before and after in
+    degrees.
+    """
+    ahead = (end - start) / np.hypot(*(end - start))
+    out = np.array([ahead[1], -ahead[0]])
+    reach = np.arange(1.0, WALL_REACH, 0.75)
+
+    def misfit(alongs, acrosses, turns):
+        rays = []
+        for (off, rise), azimuth in zip(seen, azimuths):
+            bearing = np.radians(azimuth + turns[:, None] + off[None, :] - turn)
+            rays.append((np.sin(bearing)[..., None] * reach, np.cos(bearing)[..., None] * reach, rise))
+        miss = np.zeros((len(seen), len(alongs), len(acrosses), len(turns)), np.float32)
+        for i, a in enumerate(alongs):
+            for j, c in enumerate(acrosses):
+                for n, (east, north, rise) in enumerate(rays):
+                    x, y = cameras[n] + a * ahead + c * out
+                    col = np.clip(((x + east - grid.c) / grid.a).astype(int), 0, surface.shape[1] - 1)
+                    row = np.clip(((grid.f - (y + north)) / grid.a).astype(int), 0, surface.shape[0] - 1)
+                    model = np.degrees(np.arctan2(np.nan_to_num(surface[row, col] - eyes[n], nan=-100.0), reach)).max(axis=-1)
+                    miss[n, i, j] = np.minimum(np.abs(np.maximum(model, 0) - rise[None, :]), WALL_CAP).mean(axis=1)
+        cost = (miss.mean(axis=0) + WALL_STAY[0] * (np.abs(alongs)[:, None, None] + np.abs(acrosses)[None, :, None])
+                + WALL_STAY[1] * np.abs(turns)[None, None, :])
+        i, j, k = np.unravel_index(cost.argmin(), cost.shape)
+        return alongs[i], acrosses[j], turns[k], miss[:, i, j, k]
+
+    before = misfit(np.zeros(1), np.zeros(1), np.zeros(1))[3]
+    a, c, t, _ = misfit(np.arange(-WALL_ALONG, WALL_ALONG + 0.01), np.arange(-WALL_ACROSS, WALL_ACROSS + 0.01),
+                        np.arange(-WALL_TURN, WALL_TURN + 0.01))
+    near = np.array([-0.5, 0.0, 0.5])
+    a, c, t, after = misfit(a + near, c + near, t + near)
+    return (float(a), float(c), float(t), a * ahead + c * out), before, after
+
+
+def fit_wall(views, photos, pictures, cameras, camera_z, turn, surface, grid, start, end, top, bottom):
+    """
+    A wall's photos fitted to its corners and eaves. Returns how far to
+    move them and how many degrees to turn them, or nothing to change where
+    too little roof shows against the sky.
+    """
+    ahead = (end - start) / np.hypot(*(end - start))
+    ends = start - ahead * WALL_BESIDE, end + ahead * WALL_BESIDE
+    seen, used = [], []
+    for n in views:
+        wider = straighten(pictures(n).transpose(1, 2, 0), cameras[n], camera_z[n], photos[n]["azimuth"], turn,
+                           *ends, top + WALL_OVER, bottom, WALL_PIXELS)
+        sky, green = sky_and_green(wider)
+        off, rise = skyline_seen(sky, green, cameras[n], camera_z[n], photos[n]["azimuth"], turn, *ends, top + WALL_OVER, bottom)
+        if len(off) >= WALL_FEWEST:
+            seen.append((off, rise)), used.append(n)
+    if not used:
+        return np.zeros(2), 0.0, None
+    (along, across, turned, shift), before, after = fit_to_wall(
+        seen, cameras[used], camera_z[used], [photos[n]["azimuth"] for n in used], turn, surface, grid, start, end)
+    if after.mean() >= before.mean():
+        return np.zeros(2), 0.0, None
+    return shift, turned, (float(before.mean()), float(after.mean()))
+
+
 def fitted_cameras(area, bbox, sequence=None):
     """
     The area's photos with their places and directions fitted to the model.
-    Returns the photos, their places in the grid, their heights, the grid,
-    the angle between true north and the grid's, and the ground model files.
+    Returns the photos, their places in the grid, their heights, the grid's
+    reference system, the angle between true north and the grid's, the
+    ground model files, and the surface model round the photos.
     """
     folder = SOURCE / area
     out = OUT / area
@@ -325,7 +467,7 @@ def fitted_cameras(area, bbox, sequence=None):
               f"turned {turned:+.1f}°; skyline off by {before:.1f}° as recorded, {after:.1f}° after")
     camera_z = ground_heights(tifs, cameras[:, 0], cameras[:, 1]) + CAMERA_HEIGHT
 
-    return photos, cameras, camera_z, crs, turn, tifs
+    return photos, cameras, camera_z, crs, turn, tifs, surface, grid
 
 
 def main():
@@ -338,7 +480,7 @@ def main():
     folder = SOURCE / args.area
     out = OUT / args.area
     cache = folder / "panoramax"
-    photos, cameras, camera_z, crs, turn, tifs = fitted_cameras(args.area, bbox, args.sequence)
+    photos, cameras, camera_z, crs, turn, tifs, surface, grid = fitted_cameras(args.area, bbox, args.sequence)
     to_grid = Transformer.from_crs(4326, crs, always_xy=True)
 
     footprints, properties = read_footprints(out / "buildings.geojson", crs)
@@ -347,7 +489,7 @@ def main():
     area = shapely.box(min(xs), min(ys), max(xs), max(ys))
 
     # The walls, in pieces, each with the photo that sees it best.
-    pieces = []
+    pieces, edges = [], []
     for i in tree.query(area, predicate="intersects"):
         for polygon in polygons(footprints[i]):
             ring = shapely.get_coordinates(orient(polygon.simplify(0.05), 1.0).exterior)
@@ -356,6 +498,7 @@ def main():
                 if length < 2:
                     continue
                 outward = np.array([b[1] - a[1], a[0] - b[0]]) / length
+                edges.append((a, b, int(i)))
                 count = math.ceil(length / PIECE)
                 for k in range(count):
                     start, end = a + (b - a) * k / count, a + (b - a) * (k + 1) / count
@@ -370,7 +513,7 @@ def main():
                             break
                         sight = shapely.LineString([cameras[best], middle + outward * 0.5])
                         if not tree.query(sight, predicate="intersects").size:
-                            pieces.append((start, end, int(i), float(properties[i]["height"]), int(best)))
+                            pieces.append((start, end, int(i), float(properties[i]["height"]), int(best), len(edges) - 1))
                             break
     if not pieces:
         sys.exit("No wall in that area is seen by a photo.")
@@ -380,11 +523,45 @@ def main():
     ends = np.array([[q[0], q[1]] for q in pieces]).reshape(-1, 2)
     floor = ground_heights(tifs, ends[:, 0], ends[:, 1]).reshape(-1, 2)
 
+    # Each wall's photos are fitted to its corners and eaves, together: the
+    # ride's fit leaves them a few metres off, which shows at every corner.
+    kept = {}
+
+    def cached(n):
+        if n not in kept:
+            if len(kept) > 12:
+                kept.pop(next(iter(kept)))
+            kept[n] = picture(photos[n], cache)
+        return kept[n]
+
+    moved, fits = {}, []
+    for e in sorted({q[5] for q in pieces}):
+        a, b, i = edges[e]
+        own = [n for n in range(len(pieces)) if pieces[n][5] == e]
+        if np.hypot(*(b - a)) < WALL_SHORTEST or not np.isfinite(floor[own]).all():
+            continue
+        views = list(dict.fromkeys(pieces[n][4] for n in own))
+        middle = (a + b) / 2
+        for n in np.argsort(np.hypot(*(cameras - middle).T)):   # and the photos taken next to them
+            if len(views) >= WALL_VIEWS:
+                break
+            if n not in views and photos[n]["ride"] == photos[views[0]]["ride"] and np.hypot(*(cameras[n] - cameras[views[0]])) < 15:
+                views.append(int(n))
+        shift, turned, fit = fit_wall(views, photos, cached, cameras, camera_z, turn, surface, grid, a, b,
+                                      float(floor[own].max()) + pieces[own[0]][3], float(floor[own].min()))
+        if fit:
+            moved[e] = (shift, turned)
+            fits.append(fit)
+    if fits:
+        print(f"{len(fits)} walls had their photos fitted to corners and eaves: roofline off by "
+              f"{np.mean([f[0] for f in fits]):.1f}° before, {np.mean([f[1] for f in fits]):.1f}° after")
+
     walls, pictures = [], []
     by_photo = sorted(range(len(pieces)), key=lambda n: pieces[n][4])
     loaded, loaded_number = None, None
     for n in by_photo:
-        start, end, building, height, number = pieces[n]
+        start, end, building, height, number, e = pieces[n]
+        shift, turned = moved.get(e, (np.zeros(2), 0.0))
         if not np.isfinite(floor[n]).all() or not np.isfinite(camera_z[number]):
             continue
         if number != loaded_number:
@@ -400,11 +577,11 @@ def main():
         up = top - (np.arange(tall) + 0.5) / tall * (top - bottom)
         px = start[0] + (end[0] - start[0]) * along
         py = start[1] + (end[1] - start[1]) * along
-        dx, dy = px - cameras[number, 0], py - cameras[number, 1]
+        dx, dy = px - cameras[number, 0] - shift[0], py - cameras[number, 1] - shift[1]
         bearing = np.degrees(np.arctan2(dx, dy)) + turn
         flat = np.hypot(dx, dy)
         rise = np.degrees(np.arctan2(up[:, None] - camera_z[number], flat[None, :]))
-        off = (bearing - photos[number]["azimuth"] + 180) % 360 - 180
+        off = (bearing - photos[number]["azimuth"] - turned + 180) % 360 - 180
         high, across = loaded.shape[1], loaded.shape[2]
         u = np.clip(((off / 360 + 0.5) * across).astype(int), 0, across - 1)
         v = np.clip(((0.5 - rise / 180) * high).astype(int), 0, high - 1)
