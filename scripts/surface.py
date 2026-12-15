@@ -34,8 +34,10 @@ How the surface is made:
   5. With footprints: inside a footprint, a cell lower than a door takes the
      height of the roof around it, so the roof reaches the footprint's edge.
      Within a metre outside a footprint the surface is the ground model, so
-     the roof's edge does not spill over. The result is laid on a grid of
-     half a metre, where each cell is roof or not by the footprint itself.
+     the roof's edge does not spill over. Outside the houses, things too
+     narrow to be a tree (cars, lamp posts, wires) are put back on the
+     ground. The result is laid on a grid of half a metre, where each cell
+     is roof or not by the footprint itself.
 
 The tiles are 512 pixel squares in Terrarium encoding, lossless WebP, zoom 12
 to 16: the same form as Mapterhorn's terrain tiles, so the viewer can use
@@ -85,6 +87,8 @@ FILL_ROUNDS = 3      # how many cells a gap may be closed from its neighbours
 FINE = 0.5           # metres per cell once walls are straightened: the width of a wall's drop
 MIN_ROOF = 2.0       # metres above ground: lower than this inside a footprint is not its roof
 EDGE = 1.0           # metres outside a footprint where the laser may still have hit its roof
+CLUTTER = 2          # cells: what is no wider than twice this is clutter, not a tree
+CLUTTER_HEIGHT = 0.5 # metres above ground below which nothing is cleared
 SIZE = 512
 MINZOOM, MAXZOOM = 12, 16
 HALF_WORLD = 20037508.342789244
@@ -137,6 +141,35 @@ def highest_around(values):
             if (dy, dx) != (0, 0):
                 np.fmax(highest, padded[1 + dy:padded.shape[0] - 1 + dy, 1 + dx:padded.shape[1] - 1 + dx], out=highest)
     return highest
+
+
+def spread(values, pick):
+    """Each cell and its eight neighbours reduced to one value by pick (np.fmin or np.fmax)."""
+    padded = np.pad(values, 1, mode="edge")
+    result = values.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if (dy, dx) != (0, 0):
+                pick(result, padded[1 + dy:padded.shape[0] - 1 + dy, 1 + dx:padded.shape[1] - 1 + dx], out=result)
+    return result
+
+
+def clear_clutter(surface, ground):
+    """
+    Put narrow things back on the ground: cars, lamp posts, wires across a
+    street, a single stray point. As a height each becomes a spike with the
+    photo smeared down it. What is left standing after its edges are worn
+    away by CLUTTER cells is wide enough to be a tree or a bridge and is kept
+    as measured; the rest becomes ground.
+    """
+    above = np.nan_to_num(surface - ground, nan=0.0).astype(np.float32)
+    worn = above
+    for _ in range(CLUTTER):
+        worn = spread(worn, np.fmin)
+    for _ in range(CLUTTER):
+        worn = spread(worn, np.fmax)
+    wide = worn > CLUTTER_HEIGHT
+    return np.where(wide | (above <= CLUTTER_HEIGHT) | np.isnan(ground), surface, ground)
 
 
 def close_gaps(surface, where=None, rounds=FILL_ROUNDS):
@@ -193,7 +226,7 @@ def roofs_and_rest(surface, transform, ground, footprints):
     # house, where the highest point in a cell is often the roof's edge.
     near = rasterize(list(shapely.buffer(footprints, EDGE)), out_shape=surface.shape,
                      transform=transform, all_touched=True, dtype="uint8").astype(bool)
-    rest = np.where(near | np.isnan(surface), ground, surface)
+    rest = clear_clutter(np.where(near | np.isnan(surface), ground, surface), ground)
     return roof, rest
 
 
