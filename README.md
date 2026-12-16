@@ -65,6 +65,7 @@ Roofs are built of flat planes that meet in straight lines. Laser heights taken 
 | Shed | height, slope in two directions |
 | Mansard | eaves height, lower slope, where it breaks, upper slope |
 | Levels | one height per flat part, for roofs that fit none of the above |
+| Planes | the roof cut into the flat planes the laser shows, for what no shape above fits |
 
 1. Take the laser points inside the footprint, shrunk by 0.5 m, without ground, water and noise.
 2. A sloped roof's height at a spot is its eaves height plus slope times the distance in from the walls: from every wall for a hip, from the long walls only for a gable. That follows the outline as it is, so an L or a T gets its valleys and ridges without being cut into parts.
@@ -76,7 +77,17 @@ Every roof is stored in `out/<area>/roofs.json` with its shape, numbers, fit (RM
 
 All of Uppsala's 28,417 buildings in 20 seconds: 53 % gable, 23 % flat, 14 % hip, 8 % shed, 2 % levels, 0.2 % mansard. A third are guesses, nearly all of them sheds and garages too small for two laser points per square metre.
 
-Not done: arched roofs, overhangs, compound roofs with parts of different height as anything but levels, and the orthophoto as a second opinion on where ridges run.
+A cathedral, a block with wings at different heights or a roof with towers fits no one shape: it becomes a box. Where the best shape leaves more than 15 % of the cells over half a metre off, or the rest more than 30 cm off on average, `scripts/roofplanes.py` cuts the roof into planes instead:
+
+1. Read the laser points one by one, not cell by cell: on a steep roof a cell's corner is a metre higher than its middle.
+2. Grow planes from the flattest spots: a neighbouring point joins while it lies within 20 cm of the plane and faces the same way. Join neighbouring planes that are one.
+3. A cluster of points on no plane that stands well above the planes around it, a tower top, becomes a flat part at its height.
+4. Share the footprint out among the planes in cells of half a metre. Where two planes cross near where they touch, the line between them is where they cross: a straight, sharp ridge, hip or valley. Where one stands above the other, the roof drops like a wall along a straight line between them.
+5. Keep the planes only if they explain clearly more of the cells than the shape did.
+
+Central Uppsala: 4,462 parts of buildings are tried, 3,172 get planes, in about five minutes more. Uppsala Cathedral goes from two flat levels to 44 planes: the nave's steep gable, the transept crossing it, the lower aisles and the choir. The 3D Tiles grow by about a third. `scripts/test_roofplanes.py` checks it on a made-up church. `--no-planes` leaves it out.
+
+Not done: spires (they are too thin for the laser and stay flat-topped towers), arched roofs, overhangs, and the orthophoto as a second opinion on where ridges run.
 
 ### Facades from street-level photos
 
