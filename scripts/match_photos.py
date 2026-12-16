@@ -45,6 +45,7 @@ SOURCE = REPO / "data"
 OUT = REPO / "out"
 
 FEWEST = 10        # photos a ride needs to be worth matching
+LEANING = 2.0      # degrees: a piece whose photos lean more than this, typically, is not believed
 OFF = 3.0          # times the typical distance to its recorded position beyond which a photo's GPS is not trusted
 
 
@@ -91,11 +92,14 @@ def match(ride, photos, folder, again=True):
     it could not join; returns one dict per piece, largest first, with for
     each photo placed its centre, forward and up in that piece's own space."""
     work = folder / "matched" / ride
-    if not again and (work / "sparse_equirectangular").exists():
+    names = work / "photos.json"
+    if not again and (work / "sparse_equirectangular").exists() and names.exists() \
+            and json.loads(names.read_text()) == [q["id"] for q in photos]:
         return pieces(work)
     if work.exists():
         shutil.rmtree(work)
     (work / "photos").mkdir(parents=True)
+    names.write_text(json.dumps([q["id"] for q in photos]))
     sharp = folder / "sharp"
     sharp.mkdir(exist_ok=True)
     for order, q in enumerate(photos):
@@ -193,6 +197,11 @@ def main():
                     "azimuth": round(float(np.degrees(np.arctan2(forward[0], forward[1])) + north) % 360, 2),
                     "lean": round(lean, 2), "ride": ride, "piece": number,
                 }
+            if np.median(leans) > LEANING:
+                for k, n in enumerate(order):
+                    cameras.pop(members[n]["id"], None)
+                print(f"ride {ride[:8]} piece {number}: {len(placed)} photos leaning {np.median(leans):.1f}°, not believed")
+                continue
             turned = np.array([(cameras[members[n]["id"]]["azimuth"] - members[n]["azimuth"] + 180) % 360 - 180
                                for k, n in enumerate(order) if trusted[k]])
             apart = apart[trusted]
