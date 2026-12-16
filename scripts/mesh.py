@@ -95,7 +95,8 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform_bounds
 from shapely.geometry.polygon import orient
 
-from roofshapes import Outline, creases, height
+from roofshapes import Outline, creases, height, with_spires
+from roofspires import distance as spire_distance
 from surface import CELL, close_gaps, ground_under, highest_per_cell, read_footprints, roofs_and_rest
 
 REPO = Path(__file__).resolve().parent.parent
@@ -131,6 +132,7 @@ SHAPES = None        # the roof shape of each part of each building, from script
 FACADES = None       # the walls that have a picture: their places, heights and pictures
 FACADES_OF = {}      # for each building, which of them are its own
 COLOUR_OF = {}       # for each building with a picture, its typical wall colour
+ROOF_COLOURS = None  # for each building, the typical colour of its roof in the aerial photo
 
 
 def cell_of(x, y):
@@ -168,7 +170,7 @@ def building(index, step):
     faces. For each face, which wall picture it shows (-1: none) and where in
     that picture each of its corners is.
     """
-    roof_points, wall_points, wall_pictures, wall_places = [], [], [], []
+    roof_points, wall_points, wall_pictures, wall_places, spire_points = [], [], [], [], []
     for part, polygon in enumerate(polygons(FOOTPRINTS[index])):
         whole = polygon
         if step > 1:
@@ -209,13 +211,13 @@ def building(index, step):
 
                 def top_or_edge(xy):
                     z = top(xy)
-                    return steps[np.abs(z[:, None] - steps[None, :]).argmin(axis=1)]
+                    return with_spires(shape, xy, steps[np.abs(z[:, None] - steps[None, :]).argmin(axis=1)])
             else:
                 def top_or_edge(xy):
                     return height(shape, outline, xy)
-                bends = creases(shape, outline)
-                if len(bends):
-                    points = np.vstack([points, bends[shapely.contains_xy(polygon.buffer(-0.1), bends[:, 0], bends[:, 1])]])
+            bends = creases(shape, outline)
+            if len(bends):
+                points = np.vstack([points, bends[shapely.contains_xy(polygon.buffer(-0.1), bends[:, 0], bends[:, 1])]])
         else:
             top_or_edge = top
 
@@ -227,7 +229,17 @@ def building(index, step):
         if len(triangles):
             # Each corner once, and the triangles as numbers into that list.
             corners, which = np.unique(triangles, axis=0, return_inverse=True)
-            roof_points.append((np.column_stack([corners, top_or_edge(corners)]), which.ravel()))
+            corners = np.column_stack([corners, top_or_edge(corners)])
+            which = which.reshape(-1, 3)
+            # Spires are too steep for the aerial photo, which sees them from above:
+            # they are drawn in the roof's colour instead.
+            steep = np.zeros(len(which), bool)
+            for spire in (shape or {}).get("spires", ()):
+                middle = corners[which, :2].mean(axis=1)
+                steep |= spire_distance(middle, spire["at"], spire["turn"], spire["sides"]) < spire["half"]
+            roof_points.append((corners, which[~steep].ravel()))
+            if steep.any():
+                spire_points.append(corners[which[steep]].reshape(-1, 3))
 
         for ring in [polygon.exterior, *polygon.interiors]:
             xy = shapely.get_coordinates(ring)
@@ -264,7 +276,20 @@ def building(index, step):
             wall_points.append(quads.reshape(-1, 3))
             wall_pictures.append(picture)
             wall_places.append(place)
-    return roof_points, wall_points, wall_pictures, wall_places
+    return roof_points, wall_points, wall_pictures, wall_places, spire_points
+
+
+def shaded(triangles, colour):
+    """A colour per corner of each triangle, lit from the south-west and above, as the photos mostly are."""
+    a, b, c = triangles[0::3], triangles[1::3], triangles[2::3]
+    normal = np.cross(b - a, c - a)
+    normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-9)
+    normal[normal[:, 2] < 0] *= -1
+    light = np.array([-0.5, -0.6, 0.62]) / np.linalg.norm([-0.5, -0.6, 0.62])
+    bright = np.clip(0.5 + 0.45 * (normal @ light), 0.35, 1.0)
+    rgb = np.clip(np.array(colour)[None, :] * bright[:, None], 0, 255)
+    rgba = np.column_stack([rgb, np.full(len(rgb), 255)]).astype(np.uint8)
+    return np.repeat(rgba, 3, axis=0)
 
 
 def jpeg(image):
@@ -328,14 +353,16 @@ def photo(west, south, east, north, pixel):
     return jpeg(image)
 
 
-def glb(surface, uv, surface_index, walls, wall_uv, wall_index, image, wall_image):
+def glb(surface, uv, surface_index, walls, wall_uv, wall_index, image, wall_image, spires=None, spire_colour=None):
     """
-    One glTF file: the ground and roofs with the aerial photo on them, and
-    the walls with their sheet of pictures. Positions are whole steps between
-    the file's lowest and highest corner, 65535 each way.
+    One glTF file: the ground and roofs with the aerial photo on them, the
+    walls with their sheet of pictures, and spires in one colour per corner.
+    Positions are whole steps between the file's lowest and highest corner,
+    65535 each way.
     """
     chunks, views, accessors = [], [], []
-    both = np.vstack([surface, walls]) if len(walls) else surface
+    spires = np.zeros((0, 3), np.float32) if spires is None else spires
+    both = np.vstack([surface, *([walls] if len(walls) else []), *([spires] if len(spires) else [])])
     low = both.min(axis=0).astype(np.float64)
     scale = np.maximum(both.max(axis=0) - low, 1e-3) / 65535
 
@@ -378,6 +405,16 @@ def glb(surface, uv, surface_index, walls, wall_uv, wall_index, image, wall_imag
     primitives = [part(surface, uv, surface_index, 0)]
     if len(walls):
         primitives.append(part(walls, wall_uv, wall_index, 1))
+    if len(spires):
+        steps = np.zeros((len(spires), 4), np.uint16)
+        steps[:, :3] = np.rint((spires - low) / scale)
+        primitives.append({
+            "attributes": {
+                "POSITION": add(steps, 5123, "VEC3", 34962, bounds=True, stride=8),
+                "COLOR_0": add(spire_colour, 5121, "VEC4", 34962, normalized=True, stride=4),
+            },
+            "material": 2,
+        })
 
     # Everything is shown as it is, unlit: the photos carry their own light.
     materials, images = [], []
@@ -392,6 +429,9 @@ def glb(surface, uv, surface_index, walls, wall_uv, wall_index, image, wall_imag
         else:
             colour["baseColorFactor"] = plain
         materials.append({"doubleSided": True, "extensions": {"KHR_materials_unlit": {}}, "pbrMetallicRoughness": colour})
+    # Spires: the colour of each corner as it is.
+    materials.append({"doubleSided": True, "extensions": {"KHR_materials_unlit": {}},
+                      "pbrMetallicRoughness": {"metallicFactor": 0, "roughnessFactor": 1}})
     if images:
         document["images"] = images
         document["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
@@ -401,7 +441,7 @@ def glb(surface, uv, surface_index, walls, wall_uv, wall_index, image, wall_imag
     document.update({
         "scene": 0, "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "translation": [float(v) for v in low], "scale": [float(v) for v in scale]}],
-        "meshes": [{"primitives": primitives}], "materials": materials[:len(primitives)],
+        "meshes": [{"primitives": primitives}], "materials": materials,
         "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(binary)}],
     })
     text = json.dumps(document, separators=(",", ":")).encode()
@@ -447,12 +487,16 @@ def square(level, west, south, children=None):
     count = len(points[0])
 
     wall_points, wall_pictures, wall_places, wall_colours = [], [], [], []
+    spire_points, spire_colours = [], []
     box = shapely.box(west, south, east, north)
     for i in (TREE.query(box) if houses else []):
         # A house belongs to the square its inner point is in, whole.
         if not (west <= POINTS[i, 0] < east and south <= POINTS[i, 1] < north):
             continue
-        roofs, walls, pictures, places = building(i, step)
+        roofs, walls, pictures, places, steep = building(i, step)
+        for triangles in steep:
+            spire_points.append(triangles)
+            spire_colours.append(shaded(triangles, ROOF_COLOURS[i]))
         for roof, which in roofs:
             points.append(roof)
             index.append(which + count)
@@ -477,6 +521,13 @@ def square(level, west, south, children=None):
         everything.append(walls)
     else:
         walls, wall_uv, wall_index, wall_image = np.zeros((0, 3)), np.zeros((0, 2)), np.zeros(0), None
+    if spire_points:
+        spires = np.vstack(spire_points)
+        spires = local(spires[:, 0], spires[:, 1], spires[:, 2])
+        spire_colour = np.vstack(spire_colours)
+        everything.append(spires)
+    else:
+        spires, spire_colour = np.zeros((0, 3)), np.zeros((0, 4), np.uint8)
 
     name = f"{level}/{int(west)}_{int(south)}.glb"
     target = FOLDER / name
@@ -485,6 +536,7 @@ def square(level, west, south, children=None):
         y_up(surface), uv, np.concatenate(index),
         y_up(walls), wall_uv, wall_index,
         photo(left, low_edge, right, high_edge, pixel), wall_image,
+        y_up(spires), spire_colour,
     ))
 
     everything = np.vstack(everything)
@@ -522,7 +574,7 @@ def entry(tile):
 
 def main():
     global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
-    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES
+    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES, ROOF_COLOURS
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
     p.add_argument("--bbox", help="west,south,east,north in WGS84: build only this part of the area")
@@ -552,6 +604,7 @@ def main():
     GROUND = ground_under(ground_tifs, CRS, TRANSFORM, surface.shape)
     FOOTPRINTS, properties = read_footprints(buildings, CRS)
     HEIGHTS = [float(q["height"]) for q in properties]
+    ROOF_COLOURS = [tuple(int(str(q.get("roof") or "#5a5f66")[k:k + 2], 16) for k in (1, 3, 5)) for q in properties]
     ROOF, REST = roofs_and_rest(surface, TRANSFORM, GROUND, FOOTPRINTS)
     WHOLE = np.where(np.isnan(surface), GROUND, surface)
     POINTS = shapely.get_coordinates(shapely.point_on_surface(FOOTPRINTS))

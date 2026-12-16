@@ -66,6 +66,7 @@ Roofs are built of flat planes that meet in straight lines. Laser heights taken 
 | Mansard | eaves height, lower slope, where it breaks, upper slope |
 | Levels | one height per flat part, for roofs that fit none of the above |
 | Planes | the roof cut into the flat planes the laser shows, for what no shape above fits |
+| Spires | a pyramid or cone on top of any of the above, see below |
 
 1. Take the laser points inside the footprint, shrunk by 0.5 m, without ground, water and noise.
 2. A sloped roof's height at a spot is its eaves height plus slope times the distance in from the walls: from every wall for a hip, from the long walls only for a gable. That follows the outline as it is, so an L or a T gets its valleys and ridges without being cut into parts.
@@ -85,9 +86,22 @@ A cathedral, a block with wings at different heights or a roof with towers fits 
 4. Share the footprint out among the planes in cells of half a metre. Where two planes cross near where they touch, the line between them is where they cross: a straight, sharp ridge, hip or valley. Where one stands above the other, the roof drops like a wall along a straight line between them.
 5. Keep the planes only if they explain clearly more of the cells than the shape did.
 
-Central Uppsala: 4,462 parts of buildings are tried, 3,172 get planes, in about five minutes more. Uppsala Cathedral goes from two flat levels to 44 planes: the nave's steep gable, the transept crossing it, the lower aisles and the choir. The 3D Tiles grow by about a third. `scripts/test_roofplanes.py` checks it on a made-up church. `--no-planes` leaves it out.
+Central Uppsala: 4,462 parts of buildings are tried, 3,172 get planes, in about five minutes more. Uppsala Cathedral goes from two flat levels to 44 planes: the nave's steep gable, the transept crossing it, the lower aisles and the choir. The 3D Tiles grow by about a third. `scripts/test_roofplanes.py` checks it on a made-up church. `--no-planes` leaves it and the spires out.
 
-Not done: spires (they are too thin for the laser and stay flat-topped towers), arched roofs, overhangs, and the orthophoto as a second opinion on where ridges run.
+### Spires
+
+A spire is too thin for any roof plane: the scan has only a handful of points on it. They show its shape all the same, since the higher they lie, the closer they are to its axis. `scripts/roofspires.py` finds spires by that alone, wherever they stand, on a tower or on a roof:
+
+1. Start at the highest point, and lower a level a metre at a time, keeping the points above it that hang together seen from above.
+2. A spire's points spread out in step with the depth. Where they spread out at once, or many appear at one height (a tower top, a roof), is its foot.
+3. Fit a pyramid of four or eight sides, or a cone: the distance from the axis falls in a straight line from foot to tip. The scan seldom hits a needle's very tip, so the tip is where the sides meet, followed up, but at most a quarter of the height above the highest point.
+4. Keep it if it is a needle, not a tree or a block: at least 5 m tall and 2.5 times as tall as it is half wide, at most twice as tall as what it stands on, its points mostly single returns, and nothing as high just outside the footprint, where a tree's crown would spread.
+
+The roof under a spire is fitted to what is left. The aerial photo sees a spire from above and smears down its sides, so spires are drawn in the roof's colour, shaded.
+
+Central Uppsala: 30 spires on 29 buildings. Uppsala Cathedral's west towers end 117 and 120 m above the ground (built: 118.7 m), and the spire over the crossing is found too. `scripts/test_roofspires.py` checks a spire on a tower, one on a ridge, and that a tree over a shed is not one.
+
+Not done: arched roofs, domes, overhangs, and the orthophoto as a second opinion on where ridges run.
 
 ### Facades from street-level photos
 
