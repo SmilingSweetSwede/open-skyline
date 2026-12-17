@@ -270,10 +270,11 @@ def thick(grid):
 def build(polygon, points):
     """
     The planes shape of one footprint from its roof points (x, y, z), or None
-    if fewer than two planes are found.
+    if none is found. One plane alone is a roof too: a shed that slopes any
+    way, not only along a side of the footprint.
     """
     labels, planes = segment(points)
-    if len(planes) < 2 or len(planes) > len(CHARS):
+    if not planes or len(planes) > len(CHARS):
         return None
     used = labels >= 0
     xy, z, labels = points[used, :2], points[used, 2], labels[used]
@@ -294,8 +295,6 @@ def build(polygon, points):
 
     # Planes too small to own a cell are dropped, and the rest numbered anew.
     kept = np.unique(grid)
-    if len(kept) < 2:
-        return None
     renumber = np.full(len(planes), -1)
     renumber[kept] = np.arange(len(kept))
     grid, rises = renumber[grid], rises[kept]

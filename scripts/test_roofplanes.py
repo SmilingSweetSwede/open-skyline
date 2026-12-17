@@ -88,3 +88,15 @@ flat = [p for p in with_wall["planes"] if p[1] == 0 and p[2] == 0 and p[0] < 19]
 assert not flat, f"hits down a wall made a flat roof at {flat[0][0]:.1f} m"
 assert len(with_wall["planes"]) == len(shape["planes"]), "hits down a wall changed the planes"
 print("ok  hits down a wall are not a roof")
+
+# One plane alone: a shed that slopes askew to its walls.
+SHED = shapely.box(0, 0, 12, 8)
+sxy = np.column_stack([rng.uniform(0, 12, 130), rng.uniform(0, 8, 130)])
+tilt = lambda q: 10.0 + 0.2 * q[:, 0] + 0.15 * q[:, 1]
+one = build(SHED, np.column_stack([sxy, tilt(sxy) + rng.normal(0, 0.05, len(sxy))]))
+assert one is not None and len(one["planes"]) == 1, "no single plane found"
+spots = np.column_stack([rng.uniform(0, 12, 50), rng.uniform(0, 8, 50)])
+off = float(np.abs(Planes(one).height(spots) - tilt(spots)).max())
+assert off < 0.15, f"single plane off by {off:.2f} m"
+assert len(Planes(one).creases((*np.meshgrid(np.arange(0.25, 12, 0.5), np.arange(0.25, 8, 0.5)), np.ones((16, 24), bool)), 0.5)) == 0
+print(f"ok  one plane alone, askew, to {off:.2f} m")

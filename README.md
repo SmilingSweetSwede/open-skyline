@@ -35,7 +35,7 @@ Central Uppsala: 23,718 of 28,417 buildings measured, in under a minute. The cat
 
 Blocks of one colour look pasted onto an aerial photo. The photo already shows every roof from above, so each building gets the median colour of the photo's pixels inside its footprint, shrunk by a metre to stay clear of the eaves. The viewer paints only the top of the block in that colour and leaves the walls plain.
 
-The orthophoto is corrected for the ground, not for buildings, so a tall building leans in the picture and its roof lies beside its footprint. A high-rise can get the wrong colour.
+The orthophoto is corrected for the ground, not for buildings, so a tall building leans in the picture and its roof lies beside its footprint. A high-rise can get the wrong colour. (The 3D model below corrects for this, see *A roof's own picture*; this one colour does not yet.)
 
 ### The surface model, without footprints
 
@@ -87,7 +87,7 @@ A cathedral, a block with wings at different heights or a roof with towers fits 
 4. Share the footprint out among the planes in cells of half a metre. Where two planes cross near where they touch, the line between them is where they cross: a straight, sharp ridge, hip or valley. Where one stands above the other, the roof drops like a wall along a straight line between them.
 5. Keep the planes only if they explain clearly more of the cells than the shape did.
 
-Central Uppsala: 4,462 parts of buildings are tried, 3,877 get planes, in about five minutes more. Uppsala Cathedral goes from two flat levels to 42 planes: the nave's steep gable, the transept crossing it, the lower aisles and the choir. The 3D Tiles grow by about a third. `scripts/test_roofplanes.py` checks it on a made-up church. `--no-planes` leaves it, the spires and what stands on roofs out.
+Central Uppsala: 4,462 parts of buildings are tried, 3,904 get planes, in about five minutes more. Uppsala Cathedral goes from two flat levels to 42 planes: the nave's steep gable, the transept crossing it, the lower aisles and the choir. The 3D Tiles grow by about a third. `scripts/test_roofplanes.py` checks it on a made-up church. `--no-planes` leaves it, the spires and what stands on roofs out.
 
 ### Spires
 
@@ -113,11 +113,21 @@ A roof fitted as a few planes is bare. Real roofs carry things too small for a p
 
 They are looked for a metre in from the walls, since at the edge a taller neighbour's wall shows, and not on spires. They are drawn in the colour of the house's walls where a photo has shown it, else in the roof's.
 
-Central Uppsala: 7,504 walls and blocks on 3,215 roofs, in about a minute more. Uppsala Cathedral gets its 14 flying buttresses over the aisles, and three on the choir. Laid on the aerial photo, the blocks found on ordinary houses are their chimneys, and on a store's flat roof its ventilation hoods, one by one. `scripts/test_roofdetails.py` checks buttresses and a chimney on a made-up roof, and that a step in the roof and a tree are left alone.
+Central Uppsala: 7,505 walls and blocks on 3,215 roofs, in about a minute more. Uppsala Cathedral gets its 14 flying buttresses over the aisles, and three on the choir. Laid on the aerial photo, the blocks found on ordinary houses are their chimneys, and on a store's flat roof its ventilation hoods, one by one. `scripts/test_roofdetails.py` checks buttresses and a chimney on a made-up roof, and that a step in the roof and a tree are left alone.
 
 Not found this way: what is smaller than about a square metre, and what the scan cannot tell from the roof beside it. The corner turrets of the cathedral's towers have two to six points each, all on one side, and lie on the spire's own outline: the scan cannot show them. Street-level photos could.
 
 Not done: arched roofs, domes, overhangs, and the orthophoto as a second opinion on where ridges run.
+
+### A roof's own picture
+
+The orthophoto is laid right on the ground, not on the roofs. Each of the photos it is pieced together from saw a house a little from one side, so its roof lies beside its footprint in the picture: further the taller the house, the same way for all houses near each other, and another way under the next photo. Painted straight down, a roof gets part of a wall or of the street, and part of the roof lies on the ground beside the house.
+
+`scripts/lean.py` measures that lean, in metres per metre of height. It moves each taller house's outline about over the photo and notes where the photo changes most across it: the roof's edge. One house says little, since a shadow fits as well. Its lean is believed only where the houses round it, their fits added together, say the same. Every building then takes the typical lean of the believed houses within 150 m, or none where they are too few or disagree: a roof left where it was is better than one moved wrong.
+
+`scripts/mesh.py` then takes each roof corner's picture from where the photo shows it, and for the ground uses a copy of the photo in which every house lying on the ground is drawn over with the ground around it.
+
+Central Uppsala: 5,752 houses measured, 1,537 believed, 13,607 of 28,417 buildings get a lean, typically 0.22 m per metre and at most 0.48, in under half a minute. A 15 m house is typically shown 3 m from its footprint.
 
 ### Facades from street-level photos
 
@@ -150,6 +160,7 @@ docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/surface.py   # optional, for ?surface=1
 
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofshapes.py   # roof shapes, for mesh.py
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/lean.py         # how the aerial photo leans, for mesh.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/match_photos.py --bbox 17.630,59.856,17.640,59.860   # optional, places the photos exactly
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/facades.py --bbox 17.630,59.856,17.640,59.860   # optional, wall pictures from Panoramax
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/mesh.py --bbox 17.615,59.850,17.652,59.867   # optional, for viewer/cesium.html

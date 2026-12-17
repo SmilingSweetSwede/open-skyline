@@ -83,12 +83,15 @@ import struct
 import sys
 from pathlib import Path
 
+import cv2
 import laspy
 import numpy as np
 import rasterio
 import shapely
+import shapely.affinity
 from pyproj import Transformer
 from rasterio.enums import Resampling
+from rasterio.features import rasterize
 from rasterio.io import MemoryFile
 from rasterio.transform import from_origin
 from rasterio.vrt import WarpedVRT
@@ -122,6 +125,8 @@ EDGE = 256.0         # metres: the area built is widened to whole multiples of t
 MODEL_LICENCE = "CC BY-SA 4.0"
 WALL_COLOUR = (204, 196, 181)  # a wall nobody has photographed
 SHEET = 2048         # pixels: width of the sheet a square's wall pictures are gathered on
+GROUND_EDGE = 0.6    # metres round a house lying in the photo that are drawn over too: eaves, and the lean is not exact
+OVER = 128.0         # metres: the most a square's photo reaches past it, for houses that do
 WALL_FOOT = 1.0      # metres a wall continues below the ground, so no gap shows on a slope
 A, F = 6378137.0, 1 / 298.257223563  # the WGS84 ellipsoid
 
@@ -134,6 +139,7 @@ FACADES = None       # the walls that have a picture: their places, heights and 
 FACADES_OF = {}      # for each building, which of them are its own
 COLOUR_OF = {}       # for each building with a picture, its typical wall colour
 ROOF_COLOURS = None  # for each building, the typical colour of its roof in the aerial photo
+LEAN = None          # for each building, how far its roof lies off in the aerial photo per metre of height, from scripts/lean.py
 
 
 def cell_of(x, y):
@@ -354,9 +360,39 @@ def photo(west, south, east, north, pixel):
         ) as vrt:
             part = vrt.read([1, 2, 3])
         image = np.where(image.any(axis=0), image, part)
-    if not image.any():
+    return image if image.any() else None
+
+
+def without_houses(image, west, north, pixel):
+    """
+    The aerial photo as the ground should show it: where it shows a house
+    lying on the ground beside its footprint (its roof and the wall it was
+    seen from), the ground around is drawn on instead. What was under there
+    the photo never saw. None if the photo shows no house so.
+    """
+    east, south = west + image.shape[2] * pixel, north - image.shape[1] * pixel
+    lying, standing = [], []
+    for i in TREE.query(shapely.box(west - 30, south - 30, east + 30, north + 30)):
+        if not LEAN[i].any() or not np.isfinite(HEIGHTS[i]):
+            continue
+        move = LEAN[i] * HEIGHTS[i]
+        for polygon in polygons(FOOTPRINTS[i]):
+            ring = shapely.get_coordinates(polygon.exterior)
+            # the footprint swept along the lean: each side with itself moved
+            lying += [shapely.Polygon([a, b, b + move, a + move]) for a, b in zip(ring[:-1], ring[1:])]
+            lying.append(shapely.affinity.translate(polygon, *move))
+            standing.append(polygon)
+    lying = [q for q in lying if q.is_valid and not q.is_empty and q.area > 0]
+    if not lying:
         return None
-    return jpeg(image)
+    grid = from_origin(west, north, pixel, pixel)
+    shape = image.shape[1:]
+    mask = rasterize(lying + standing, out_shape=shape, transform=grid, all_touched=True).astype(np.uint8)
+    if not mask.any() or mask.all():
+        return None
+    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=max(int(round(GROUND_EDGE / pixel)), 1))
+    filled = cv2.inpaint(np.ascontiguousarray(image.transpose(1, 2, 0)), mask, 3, cv2.INPAINT_TELEA)
+    return np.ascontiguousarray(filled.transpose(2, 0, 1))
 
 
 def glb(surface, uv, surface_index, walls, wall_uv, wall_index, image, wall_image, spires=None, spire_colour=None):
@@ -494,6 +530,7 @@ def square(level, west, south, children=None):
 
     wall_points, wall_pictures, wall_places, wall_colours = [], [], [], []
     spire_points, spire_colours = [], []
+    moved = []     # where roofs' corners start, and how far from them the photo shows them
     box = shapely.box(west, south, east, north)
     for i in (TREE.query(box) if houses else []):
         # A house belongs to the square its inner point is in, whole.
@@ -508,14 +545,36 @@ def square(level, west, south, children=None):
             points.append(roof)
             index.append(which + count)
             count += len(roof)
+            if LEAN is not None and len(roof) and LEAN[i].any():
+                # The aerial photo shows this roof beside its footprint, further the higher it stands.
+                row, col = cell_of(roof[:, 0], roof[:, 1])
+                above = np.maximum(roof[:, 2] - np.nanmedian(GROUND[row, col]), 0.0)
+                moved.append((count - len(roof), above[:, None] * LEAN[i]))
         wall_points += walls
         wall_pictures += pictures
         wall_places += places
         wall_colours += [np.tile(COLOUR_OF.get(i, WALL_COLOUR), (len(q), 1)) for q in pictures]
 
+    of_ground = len(points[0])
     points = np.vstack(points)
-    uv = np.column_stack([(points[:, 0] - left) / (right - left),
-                          (high_edge - points[:, 1]) / (high_edge - low_edge)]).astype(np.float32)
+    shown = points[:, :2].copy()           # where in the photo each corner is
+    for start, off in moved:
+        shown[start:start + len(off)] += off
+    # The photo reaches as far as the houses of the square do, in whole pixels.
+    reach = [min(int(np.ceil(max(v, 0.0) / pixel)) * pixel, OVER) for v in
+             (left - shown[:, 0].min(), low_edge - shown[:, 1].min(), shown[:, 0].max() - right, shown[:, 1].max() - high_edge)]
+    photo_west, photo_south, photo_east, photo_north = left - reach[0], low_edge - reach[1], right + reach[2], high_edge + reach[3]
+    uv = np.column_stack([(shown[:, 0] - photo_west) / (photo_east - photo_west),
+                          (photo_north - shown[:, 1]) / (photo_north - photo_south)]).astype(np.float32)
+    picture = photo(photo_west, photo_south, photo_east, photo_north, pixel)
+    if picture is not None and houses and LEAN is not None:
+        ground = without_houses(picture, photo_west, photo_north, pixel)
+        if ground is not None:
+            # Two pictures side by side: the photo as taken, for the roofs, and the ground without houses lying on it.
+            picture = np.concatenate([picture, ground], axis=2)
+            uv[:, 0] /= 2
+            uv[:of_ground, 0] += 0.5
+    picture = jpeg(picture) if picture is not None else None
     surface = local(points[:, 0], points[:, 1], points[:, 2])
     everything = [surface]
     if wall_points:
@@ -542,7 +601,7 @@ def square(level, west, south, children=None):
     target.write_bytes(glb(
         y_up(surface), uv, np.concatenate(index),
         y_up(walls), wall_uv, wall_index,
-        photo(left, low_edge, right, high_edge, pixel), wall_image,
+        picture, wall_image,
         y_up(spires), spire_colour,
     ))
 
@@ -581,7 +640,7 @@ def entry(tile):
 
 def main():
     global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
-    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES, ROOF_COLOURS
+    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES, ROOF_COLOURS, LEAN
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
     p.add_argument("--bbox", help="west,south,east,north in WGS84: build only this part of the area")
@@ -647,6 +706,10 @@ def main():
             COLOUR_OF[owner] = tuple(int(v) for v in typical)
         print(f"{len(table)} walls have a picture, from out/{args.area}/{facades.name}")
 
+    lean = OUT / args.area / "lean.json"
+    if lean.exists():
+        LEAN = np.array(json.loads(lean.read_text()))
+        print(f"{int(LEAN.any(axis=1).sum())} roofs take their picture from where the aerial photo shows them, from out/{args.area}/lean.json")
     PHOTOS = []
     for tif in sorted((folder / "ortho").glob("*.tif")):
         with rasterio.open(tif) as src:
