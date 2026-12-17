@@ -97,7 +97,7 @@ from shapely.geometry.polygon import orient
 
 from roofdetails import wall_inside
 from roofshapes import Outline, creases, height, raised
-from roofspires import distance as spire_distance
+from roofspires import EDGE as SPIRE_EDGE, distance as spire_distance
 from surface import CELL, close_gaps, ground_under, highest_per_cell, read_footprints, roofs_and_rest
 
 REPO = Path(__file__).resolve().parent.parent
@@ -239,7 +239,8 @@ def building(index, step):
             for wall in (shape or {}).get("walls", ()):
                 masonry |= wall_inside(wall, middle, 0.05)[0]
             for spire in (shape or {}).get("spires", ()):
-                steep |= spire_distance(middle, spire["at"], spire["turn"], spire["sides"]) < spire["half"]
+                # with the drop at its foot, whose triangles have their middles on the foot itself
+                steep |= spire_distance(middle, spire["at"], spire["turn"], spire["sides"]) < spire["half"] + 2 * SPIRE_EDGE
             masonry &= ~steep
             roof_points.append((corners, which[~steep & ~masonry].ravel()))
             for chosen, of_wall in ((steep, False), (masonry, True)):

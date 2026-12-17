@@ -87,7 +87,7 @@ A cathedral, a block with wings at different heights or a roof with towers fits 
 4. Share the footprint out among the planes in cells of half a metre. Where two planes cross near where they touch, the line between them is where they cross: a straight, sharp ridge, hip or valley. Where one stands above the other, the roof drops like a wall along a straight line between them.
 5. Keep the planes only if they explain clearly more of the cells than the shape did.
 
-Central Uppsala: 4,462 parts of buildings are tried, 3,172 get planes, in about five minutes more. Uppsala Cathedral goes from two flat levels to 44 planes: the nave's steep gable, the transept crossing it, the lower aisles and the choir. The 3D Tiles grow by about a third. `scripts/test_roofplanes.py` checks it on a made-up church. `--no-planes` leaves it, the spires and what stands on roofs out.
+Central Uppsala: 4,462 parts of buildings are tried, 3,877 get planes, in about five minutes more. Uppsala Cathedral goes from two flat levels to 42 planes: the nave's steep gable, the transept crossing it, the lower aisles and the choir. The 3D Tiles grow by about a third. `scripts/test_roofplanes.py` checks it on a made-up church. `--no-planes` leaves it, the spires and what stands on roofs out.
 
 ### Spires
 
@@ -113,7 +113,7 @@ A roof fitted as a few planes is bare. Real roofs carry things too small for a p
 
 They are looked for a metre in from the walls, since at the edge a taller neighbour's wall shows, and not on spires. They are drawn in the colour of the house's walls where a photo has shown it, else in the roof's.
 
-Central Uppsala: 7,518 walls and blocks on 3,287 roofs, in about a minute more. Uppsala Cathedral gets its 14 flying buttresses over the aisles, and three on the choir. Laid on the aerial photo, the blocks found on ordinary houses are their chimneys, and on a store's flat roof its ventilation hoods, one by one. `scripts/test_roofdetails.py` checks buttresses and a chimney on a made-up roof, and that a step in the roof and a tree are left alone.
+Central Uppsala: 7,504 walls and blocks on 3,215 roofs, in about a minute more. Uppsala Cathedral gets its 14 flying buttresses over the aisles, and three on the choir. Laid on the aerial photo, the blocks found on ordinary houses are their chimneys, and on a store's flat roof its ventilation hoods, one by one. `scripts/test_roofdetails.py` checks buttresses and a chimney on a made-up roof, and that a step in the roof and a tree are left alone.
 
 Not found this way: what is smaller than about a square metre, and what the scan cannot tell from the roof beside it. The corner turrets of the cathedral's towers have two to six points each, all on one side, and lie on the spire's own outline: the scan cannot show them. Street-level photos could.
 

@@ -21,7 +21,7 @@ Here the roof is cut into the flat planes it is made of instead:
      clusters, and each cluster that is big enough becomes a flat part at its
      own height. Not hits down a wall: a thin sheet of points at any height.
   5. Each part of the footprint, in cells of half a metre, is given the plane
-     whose points are nearest.
+     whose points are nearest. A strip one cell wide goes to the plane beside it.
   6. Where two planes meet, the line between them is worked out:
        - where they meet at the same height (a ridge, a valley, a hip) it is
          the line where they cross, so the ridge is straight and sharp;
@@ -241,6 +241,32 @@ def as_rise(normal, offset, at):
     return [float((offset - nx * at[0] - ny * at[1]) / nz), float(-nx / nz), float(-ny / nz)]
 
 
+def thick(grid):
+    """
+    The cells shared out among the planes, without the strips a single cell
+    wide: one row of points between two roofs is the edge of one of them, a
+    gutter, a parapet, and would cut a slot. Such cells go to the plane beside them.
+    """
+    square = (grid[:-1, :-1] == grid[:-1, 1:]) & (grid[:-1, :-1] == grid[1:, :-1]) & (grid[:-1, :-1] == grid[1:, 1:])
+    settled = np.zeros(grid.shape, bool)
+    for dr in (0, 1):
+        for dc in (0, 1):
+            settled[dr:grid.shape[0] - 1 + dr, dc:grid.shape[1] - 1 + dc] |= square
+    grid = grid.copy()
+    while not settled.all():
+        fresh, taken = settled.copy(), grid.copy()
+        for a, b in (((slice(None), slice(1, None)), (slice(None), slice(None, -1))),
+                     ((slice(1, None), slice(None)), (slice(None, -1), slice(None)))):
+            for here, there in ((a, b), (b, a)):
+                take = ~fresh[here] & settled[there]
+                taken[here][take] = grid[there][take]
+                fresh[here] |= take
+        if (fresh == settled).all():
+            break                       # no cell is part of a square: left as they are
+        grid, settled = taken, fresh
+    return grid
+
+
 def build(polygon, points):
     """
     The planes shape of one footprint from its roof points (x, y, z), or None
@@ -264,7 +290,7 @@ def build(polygon, points):
     for start in range(0, len(centres), 2048):
         block = centres[start:start + 2048]
         nearest[start:start + 2048] = ((block[:, None, :] - xy[None, :, :]) ** 2).sum(axis=2).argmin(axis=1)
-    grid = labels[nearest].reshape(rows, columns)
+    grid = thick(labels[nearest].reshape(rows, columns))
 
     # Planes too small to own a cell are dropped, and the rest numbered anew.
     kept = np.unique(grid)
@@ -294,7 +320,9 @@ def build(polygon, points):
         rise = np.hypot(line[1], line[2])
         if rise > 1e-3 and np.median(np.abs(line[0] + (middles - at) @ line[1:])) / rise < MEET_NEAR:
             # They meet: the line is where they cross, with a on its side.
-            side = np.sign(np.median(line[0] + (a_side - at) @ line[1:]))
+            # Which side is a's: the way from the touching sides into a's cells, all told.
+            # Not where those cells lie from the line, which may run a cell away from them.
+            side = np.sign(np.sum((a_side - middles) @ line[1:]))
             if side != 0:
                 pairs.append([int(a), int(b), *[round(float(v * side), 4) for v in line]])
             continue

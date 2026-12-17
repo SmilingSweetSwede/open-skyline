@@ -84,6 +84,9 @@ def distance(xy, at, turn, sides):
     return np.hypot(u, v)
 
 
+EDGE = 0.03         # metres either side of a spire's foot where a mesh gets a spot
+
+
 def height(spire, xy):
     """The spire's height at each spot, -inf outside its foot."""
     d = distance(xy, spire["at"], spire["turn"], spire["sides"])
@@ -103,7 +106,11 @@ def creases(spire, spacing=0.25):
     for n in range(sides):
         a, b = corners[n], corners[(n + 1) % sides]
         steps = max(int(np.hypot(*(b - a)) / spacing), 1)
-        found.append(a + (b - a) * np.linspace(0, 1, steps, endpoint=False)[:, None])
+        foot = a + (b - a) * np.linspace(0, 1, steps, endpoint=False)[:, None]
+        # Just inside the foot and just outside it: where the spire's foot stands
+        # above the roof, the drop between them is a wall, not a ragged slope.
+        for out in (-EDGE, EDGE):
+            found.append(spire["at"] + (foot - spire["at"]) * (1 + out / spire["half"]))
         steps = max(int(corner / spacing), 1)
         found.append(np.array(spire["at"]) + (a - spire["at"]) * np.linspace(0, 1, steps, endpoint=False)[1:, None])
     return np.vstack(found)
