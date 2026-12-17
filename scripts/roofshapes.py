@@ -22,7 +22,9 @@ The shapes, tried in this order, the commonest first:
 Where none of them fits well (a church, wings at different heights), the
 roof is cut into the planes the laser shows instead: see scripts/roofplanes.py.
 Spires, too thin for any of this, are found on their own and the roof under
-them fitted to what is left: see scripts/roofspires.py.
+them fitted to what is left: see scripts/roofspires.py. Last, what stands on
+the finished roof is looked for, buttresses, chimneys and housings: see
+scripts/roofdetails.py.
 
 All but the shed are described the same way: the roof's height at a spot is
 the eaves' height plus a slope times the spot's distance in from the wall.
@@ -59,6 +61,7 @@ Output: out/<area>/roofs.json (not in git): for each building, in the order
         of buildings.geojson, one entry per part of its footprint:
           type         gable, shed, flat, hip, mansard, levels or planes
           spires       where there are any: the spires standing on it, see scripts/roofspires.py
+          walls        where there are any: the walls and blocks standing on it, see scripts/roofdetails.py
           the shape's own numbers, heights in metres above sea level
           slope        degrees, where the shape has one
           rmse         metres between the shape and the cells it was fitted to
@@ -106,11 +109,14 @@ STEP_GAP = 1.5              # metres between two heights that are separate level
 CREASE = 0.5                # metres between the spots where ridges and valleys are looked for
 ON_ROOF = 0.5               # metres: a cell this close to a roof is explained by it
 TALLEST = 5.0               # metres above the roof's typical height where spires are looked for
+UNDER_SPIRE = 0.5           # a part with this share of its cells under spires is flat at their foot
 PLANES_FROM = 40            # cells a part of a building needs before planes are tried for it
 FITS_SHARE = 0.85           # planes are tried where a simple shape explains less than this share of cells,
 FITS_RMSE = 0.3             # or where the cells it explains lie further off it than this, in metres
 BETTER_SHARE = 0.1          # planes are kept if they explain this much larger a share of cells,
 BETTER_RMSE = 0.7           # or as many, with at most this share of the error
+DETAILS_FROM = 40           # cells a part of a building needs before walls and blocks are looked for on it
+DETAILS_INSET = 1.0         # metres in from the walls that they are looked for: at the edge, a neighbour's wall shows
 
 # Filled in by main() and read by the worker processes, which are forks of it.
 ROOF = GROUND = TRANSFORM = None
@@ -172,16 +178,19 @@ def planes_of(shape):
 
 
 def height(shape, outline, xy):
-    """The roof's height at each spot, by the shape's own rule, with its spires."""
+    """The roof's height at each spot, by the shape's own rule, with what stands on it."""
     z = roof_height(shape, outline, xy)
-    return with_spires(shape, xy, z)
+    return raised(shape, xy, z)
 
 
-def with_spires(shape, xy, z):
-    """Heights raised to the spires that stand on a roof."""
+def raised(shape, xy, z):
+    """Heights raised to what stands on a roof: its spires, walls and blocks."""
+    from roofdetails import wall_height
     from roofspires import height as spire_height
     for spire in shape.get("spires", ()):
         z = np.maximum(z, spire_height(spire, xy))
+    for wall in shape.get("walls", ()):
+        z = np.maximum(z, wall_height(wall, xy))
     return z
 
 
@@ -206,12 +215,13 @@ def roof_height(shape, outline, xy):
 
 
 def creases(shape, outline):
-    """Spots on the ridges, valleys and breaks of a roof, where its planes meet, and on its spires."""
+    """Spots on the ridges, valleys and breaks of a roof, where its planes meet, and on what stands on it."""
+    from roofdetails import wall_creases
     from roofspires import creases as spire_creases
-    found = roof_creases(shape, outline)
-    if shape.get("spires"):
-        found = np.vstack([found, *(spire_creases(spire) for spire in shape["spires"])])
-    return found
+    found = [roof_creases(shape, outline)]
+    found += [spire_creases(spire) for spire in shape.get("spires", ())]
+    found += [wall_creases(wall) for wall in shape.get("walls", ())]
+    return np.vstack(found)
 
 
 def roof_creases(shape, outline):
@@ -222,7 +232,7 @@ def roof_creases(shape, outline):
         return planes_of(shape).creases(outline.fine_grid, CREASE)
     gx, gy, inside = outline.fine_grid
     z = np.full(gx.shape, np.nan)
-    z[inside] = height(shape, outline, outline.fine)
+    z[inside] = roof_height(shape, outline, outline.fine)
     bend = np.zeros(gx.shape, bool)
     # On a plane the height midway between two neighbours is their mean.
     bend[:, 1:-1] |= np.abs(z[:, :-2] - 2 * z[:, 1:-1] + z[:, 2:]) > 0.05
@@ -390,8 +400,9 @@ def judge(shape, outline, xy, z):
 def needs_more(job):
     """
     What more a part of a building may need than its simple shape: planes,
-    where that shape fits badly, and a look for spires, where something
-    stands well above the rest of the roof.
+    where that shape fits badly, a look for spires, where something stands
+    well above the rest of the roof, and a look for what else stands on it,
+    where it is large enough.
     """
     index, part, polygon = job
     shape = ROOFS[index][part]
@@ -401,23 +412,26 @@ def needs_more(job):
         share, rmse = judge(shape, Outline(polygon), xy, z)
         planes = share < FITS_SHARE or rmse > FITS_RMSE
     tall = len(z) >= FEWEST and float(z.max() - np.median(z)) >= TALLEST
-    return planes, tall
+    return planes, tall, len(z) >= DETAILS_FROM and shape["rmse"] is not None
 
 
 def refine(job):
     """
     The roof of one part of a building, made better than its simple shape
-    where it can be: spires found and the roof under them fitted again, and
-    planes where no simple shape fits. None where nothing changes.
+    where it can be: spires found and the roof under them fitted again,
+    planes where no simple shape fits, and what stands on the roof. None
+    where nothing changes.
     """
+    from roofdetails import find as find_details
     from roofplanes import build
     from roofspires import find, height as spire_height
-    index, part, polygon, n, planes, tall = job
+    index, part, polygon, n, planes, tall, details = job
     points = POINTS[STARTS[n]:STARTS[n + 1]]
     points = points[shapely.contains_xy(polygon, points[:, 0], points[:, 1])]
     rows = ((TRANSFORM.f - points[:, 1]) // 1).astype(int)
     cols = ((points[:, 0] - TRANSFORM.c) // 1).astype(int)
     points = points[points[:, 2] - GROUND[rows, cols] >= MIN_ROOF]
+    every = points
     outline = Outline(polygon)
     xy, z, floor = cells_of(polygon)
     shape = ROOFS[index][part]
@@ -436,12 +450,21 @@ def refine(job):
             under = np.zeros(len(z), bool)
             for spire in spires:
                 under |= np.isfinite(spire_height(spire, xy)) & (z > spire["base"] + 0.5)
+            covered = float(under.mean()) if len(under) else 0.0
             xy, z = xy[~under], z[~under]
             points = points[~taken]
-            shape = fit(outline, xy, z, HEIGHTS[index], floor)
+            if covered >= UNDER_SPIRE or len(z) < FEWEST:
+                # A tower with little but the spire on it: what shows round the spire's
+                # foot is a parapet and pinnacles, too little to fit a roof to. Flat.
+                level = min(spire["base"] for spire in spires)
+                near = np.abs(z - level) <= ON_ROOF
+                shape = {"type": "flat", "height": round(level, 2), "rmse": round(float(np.sqrt(np.mean((z[near] - level) ** 2))), 2) if near.any() else 0.0,
+                         "confidence": 0.5, "cells": int(len(z)), "assumed": ["flat at the foot of the spire that covers it"]}
+            else:
+                shape = fit(outline, xy, z, HEIGHTS[index], floor)
             changed = True
             share, rmse = judge(shape, outline, xy, z) if shape["rmse"] is not None else (1.0, 0.0)
-            planes = len(z) >= PLANES_FROM and (share < FITS_SHARE or rmse > FITS_RMSE)
+            planes = covered < UNDER_SPIRE and len(z) >= PLANES_FROM and (share < FITS_SHARE or rmse > FITS_RMSE)
 
     if planes:
         last = points[points[:, 3] > 0]
@@ -457,18 +480,26 @@ def refine(job):
                             "assumed": [f"no simple shape fits: {simple_share:.0%} of cells within {ON_ROOF} m of it, "
                                         f"{share:.0%} of the planes"]})
                 shape, changed = cut, True
-    if not changed:
-        return None
     if spires:
         shape["spires"] = spires
-    return shape
+    if details and shape["type"] != "levels":
+        inner = polygon.buffer(-DETAILS_INSET)
+        first = every[every[:, 5] > 0]
+        first = first[shapely.contains_xy(inner, first[:, 0], first[:, 1])] if not inner.is_empty else first[:0]
+        for spire in spires:                      # nothing stands on a spire
+            first = first[~np.isfinite(spire_height(spire, first[:, :2]))]
+        walls = find_details(first[:, :3], first[:, 4] > 0, lambda spots: height(shape, outline, spots), polygon)
+        if walls:
+            shape = {**shape, "walls": walls}
+            changed = True
+    return shape if changed else None
 
 
 def roof_points(tiles, jobs):
     """
     The laser points that may lie on the roofs of the given parts of buildings,
-    as x, y, z, whether it is its pulse's last return, and whether its only
-    one; sorted by job, and where each job's points start. Also the points
+    as x, y, z, whether it is its pulse's last return, whether its only
+    one, and whether its first; sorted by job, and where each job's points start. Also the points
     round the parts with something tall on them, outside every part asked
     about, as x, y, z sorted by x: where a tree's crown would show.
     """
@@ -482,7 +513,7 @@ def roof_points(tiles, jobs):
         inside = shapely.contains_xy(polygon.buffer(0.75), TRANSFORM.c + cols + 0.5, TRANSFORM.f - rows - 0.5)
         owner[rows[inside], cols[inside]] = n
     ring = np.zeros(ROOF.shape, bool)
-    for _, _, polygon, _, _, tall in jobs:
+    for _, _, polygon, _, _, tall, _ in jobs:
         if not tall:
             continue
         west, south, east, north = polygon.buffer(3.0).bounds
@@ -505,7 +536,7 @@ def roof_points(tiles, jobs):
         beside = np.zeros(len(x), bool)
         beside[on] = ring[rows[on], cols[on]]
         outside.append(np.column_stack([x[beside], y[beside], z[beside]]))
-        found.append(np.column_stack([x[mine], y[mine], z[mine], number[mine] == count[mine], count[mine] == 1]))
+        found.append(np.column_stack([x[mine], y[mine], z[mine], number[mine] == count[mine], count[mine] == 1, number[mine] == 1]))
         whose.append(who[mine])
     points, whose = np.vstack(found), np.concatenate(whose)
     order = np.argsort(whose, kind="stable")
@@ -520,7 +551,7 @@ def main():
 
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
-    p.add_argument("--no-planes", action="store_true", help="simple shapes only: no planes where they fit badly, no spires")
+    p.add_argument("--no-planes", action="store_true", help="simple shapes only: no planes where they fit badly, no spires, nothing standing on the roofs")
     args = p.parse_args()
 
     folder = SOURCE / args.area
@@ -544,8 +575,9 @@ def main():
     with fork.Pool(min(8, os.cpu_count() or 1)) as pool:
         roofs = pool.map(fit_building, range(len(FOOTPRINTS)), chunksize=200)
 
-    # Spires are looked for where something stands well above the roof, and the
-    # roof is cut into the planes the laser shows where no simple shape fits.
+    # Spires are looked for where something stands well above the roof, the roof
+    # is cut into the planes the laser shows where no simple shape fits, and
+    # walls and blocks are looked for on every roof large enough.
     if not args.no_planes:
         ROOFS = roofs
         jobs = [(i, k, polygon) for i in range(len(FOOTPRINTS)) for k, polygon in enumerate(polygons(FOOTPRINTS[i]))]
@@ -562,6 +594,7 @@ def main():
                 roofs[i][k] = shape
         print(f"{sum(1 for t in tried if t and t['type'] == 'planes')} of them are made of planes now, "
               f"{sum(len(t.get('spires', [])) for t in tried if t)} spires on {sum(1 for t in tried if t and t.get('spires'))}")
+        print(f"{sum(len(t.get('walls', [])) for t in tried if t)} walls and blocks on {sum(1 for t in tried if t and t.get('walls'))} roofs")
 
     target = OUT / args.area / "roofs.json"
     target.write_text(json.dumps(roofs, separators=(",", ":")) + "\n")

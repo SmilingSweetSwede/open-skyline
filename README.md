@@ -67,6 +67,7 @@ Roofs are built of flat planes that meet in straight lines. Laser heights taken 
 | Levels | one height per flat part, for roofs that fit none of the above |
 | Planes | the roof cut into the flat planes the laser shows, for what no shape above fits |
 | Spires | a pyramid or cone on top of any of the above, see below |
+| Walls and blocks | what stands on any of the above: buttresses, chimneys, housings, see below |
 
 1. Take the laser points inside the footprint, shrunk by 0.5 m, without ground, water and noise.
 2. A sloped roof's height at a spot is its eaves height plus slope times the distance in from the walls: from every wall for a hip, from the long walls only for a gable. That follows the outline as it is, so an L or a T gets its valleys and ridges without being cut into parts.
@@ -86,7 +87,7 @@ A cathedral, a block with wings at different heights or a roof with towers fits 
 4. Share the footprint out among the planes in cells of half a metre. Where two planes cross near where they touch, the line between them is where they cross: a straight, sharp ridge, hip or valley. Where one stands above the other, the roof drops like a wall along a straight line between them.
 5. Keep the planes only if they explain clearly more of the cells than the shape did.
 
-Central Uppsala: 4,462 parts of buildings are tried, 3,172 get planes, in about five minutes more. Uppsala Cathedral goes from two flat levels to 44 planes: the nave's steep gable, the transept crossing it, the lower aisles and the choir. The 3D Tiles grow by about a third. `scripts/test_roofplanes.py` checks it on a made-up church. `--no-planes` leaves it and the spires out.
+Central Uppsala: 4,462 parts of buildings are tried, 3,172 get planes, in about five minutes more. Uppsala Cathedral goes from two flat levels to 44 planes: the nave's steep gable, the transept crossing it, the lower aisles and the choir. The 3D Tiles grow by about a third. `scripts/test_roofplanes.py` checks it on a made-up church. `--no-planes` leaves it, the spires and what stands on roofs out.
 
 ### Spires
 
@@ -94,12 +95,27 @@ A spire is too thin for any roof plane: the scan has only a handful of points on
 
 1. Start at the highest point, and lower a level a metre at a time, keeping the points above it that hang together seen from above.
 2. A spire's points spread out in step with the depth. Where they spread out at once, or many appear at one height (a tower top, a roof), is its foot.
-3. Fit a pyramid of four or eight sides, or a cone: the distance from the axis falls in a straight line from foot to tip. The scan seldom hits a needle's very tip, so the tip is where the sides meet, followed up, but at most a quarter of the height above the highest point.
+3. Fit a pyramid of eight sides, or of four or a cone where they fit clearly better: the distance from the axis falls in a straight line from foot to tip. The scan seldom hits a needle's very tip, so the tip is where the sides meet, followed up, but at most a quarter of the height above the highest point. The scan often sees a spire from one side only, and its axis is then not the middle of its points: it is put under the highest points instead, where the pyramid then fits clearly better.
 4. Keep it if it is a needle, not a tree or a block: at least 5 m tall and 2.5 times as tall as it is half wide, at most twice as tall as what it stands on, its points mostly single returns, and nothing as high just outside the footprint, where a tree's crown would spread.
 
-The roof under a spire is fitted to what is left. The aerial photo sees a spire from above and smears down its sides, so spires are drawn in the roof's colour, shaded.
+The roof under a spire is fitted to what is left, or is flat at the spire's foot where the spire covers most of it, as on a tower. The aerial photo sees a spire from above and smears down its sides, so spires are drawn in the roof's colour, shaded.
 
-Central Uppsala: 30 spires on 29 buildings. Uppsala Cathedral's west towers end 117 and 120 m above the ground (built: 118.7 m), and the spire over the crossing is found too. `scripts/test_roofspires.py` checks a spire on a tower, one on a ridge, and that a tree over a shed is not one.
+Central Uppsala: 29 spires on 28 buildings. Uppsala Cathedral's west towers get eight-sided spires on their middles, ending 107 and 120 m above the ground (built: 118.7 m; the scan stops 12 m short of the tips, and on the north tower hits what seems to be scaffolding), and the spire over the crossing is found too. `scripts/test_roofspires.py` checks a spire on a tower, one on a ridge, and that a tree over a shed is not one.
+
+### What stands on a roof
+
+A roof fitted as a few planes is bare. Real roofs carry things too small for a plane of their own: the flying buttresses that cross a church's aisle roofs, chimneys, ventilation housings, lanterns. `scripts/roofdetails.py` finds them on the finished roof:
+
+1. Take the laser points that are a pulse's first return and lie more than 0.7 m over the roof as fitted. Drop those the roof itself reaches within 1.5 m: where a roof steps, the line is only known to about a metre.
+2. Look for rows first, along and across the building: a thin row at least 2.5 m long is a wall. Its top is a straight line fitted to its points, so a buttress may rise along its length. The scan's lines lie two metres apart, so a wall's points may too.
+3. What is in no row, in clumps up to 3.5 m wide, are blocks with a flat top. Whether a slender one ends in a point the scan cannot tell, and laid on the aerial photo nearly all of them are chimneys.
+4. Keep each only if it is no tree and the roof round it is fitted well: its points mostly single returns, and most roof points beside it on the roof as fitted.
+
+They are looked for a metre in from the walls, since at the edge a taller neighbour's wall shows, and not on spires. They are drawn in the colour of the house's walls where a photo has shown it, else in the roof's.
+
+Central Uppsala: 7,518 walls and blocks on 3,287 roofs, in about a minute more. Uppsala Cathedral gets its 14 flying buttresses over the aisles, and three on the choir. Laid on the aerial photo, the blocks found on ordinary houses are their chimneys, and on a store's flat roof its ventilation hoods, one by one. `scripts/test_roofdetails.py` checks buttresses and a chimney on a made-up roof, and that a step in the roof and a tree are left alone.
+
+Not found this way: what is smaller than about a square metre, and what the scan cannot tell from the roof beside it. The corner turrets of the cathedral's towers have two to six points each, all on one side, and lie on the spire's own outline: the scan cannot show them. Street-level photos could.
 
 Not done: arched roofs, domes, overhangs, and the orthophoto as a second opinion on where ridges run.
 

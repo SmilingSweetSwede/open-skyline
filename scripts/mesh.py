@@ -95,7 +95,8 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform_bounds
 from shapely.geometry.polygon import orient
 
-from roofshapes import Outline, creases, height, with_spires
+from roofdetails import wall_inside
+from roofshapes import Outline, creases, height, raised
 from roofspires import distance as spire_distance
 from surface import CELL, close_gaps, ground_under, highest_per_cell, read_footprints, roofs_and_rest
 
@@ -211,7 +212,7 @@ def building(index, step):
 
                 def top_or_edge(xy):
                     z = top(xy)
-                    return with_spires(shape, xy, steps[np.abs(z[:, None] - steps[None, :]).argmin(axis=1)])
+                    return raised(shape, xy, steps[np.abs(z[:, None] - steps[None, :]).argmin(axis=1)])
             else:
                 def top_or_edge(xy):
                     return height(shape, outline, xy)
@@ -231,15 +232,19 @@ def building(index, step):
             corners, which = np.unique(triangles, axis=0, return_inverse=True)
             corners = np.column_stack([corners, top_or_edge(corners)])
             which = which.reshape(-1, 3)
-            # Spires are too steep for the aerial photo, which sees them from above:
-            # they are drawn in the roof's colour instead.
-            steep = np.zeros(len(which), bool)
+            # Spires, and walls and blocks on a roof, are too steep for the aerial photo,
+            # which sees them from above: they are drawn in one colour instead.
+            steep, masonry = np.zeros(len(which), bool), np.zeros(len(which), bool)
+            middle = corners[which, :2].mean(axis=1)
+            for wall in (shape or {}).get("walls", ()):
+                masonry |= wall_inside(wall, middle, 0.05)[0]
             for spire in (shape or {}).get("spires", ()):
-                middle = corners[which, :2].mean(axis=1)
                 steep |= spire_distance(middle, spire["at"], spire["turn"], spire["sides"]) < spire["half"]
-            roof_points.append((corners, which[~steep].ravel()))
-            if steep.any():
-                spire_points.append(corners[which[steep]].reshape(-1, 3))
+            masonry &= ~steep
+            roof_points.append((corners, which[~steep & ~masonry].ravel()))
+            for chosen, of_wall in ((steep, False), (masonry, True)):
+                if chosen.any():
+                    spire_points.append((corners[which[chosen]].reshape(-1, 3), of_wall))
 
         for ring in [polygon.exterior, *polygon.interiors]:
             xy = shapely.get_coordinates(ring)
@@ -494,9 +499,10 @@ def square(level, west, south, children=None):
         if not (west <= POINTS[i, 0] < east and south <= POINTS[i, 1] < north):
             continue
         roofs, walls, pictures, places, steep = building(i, step)
-        for triangles in steep:
+        for triangles, of_wall in steep:
             spire_points.append(triangles)
-            spire_colours.append(shaded(triangles, ROOF_COLOURS[i]))
+            # A wall on a roof has the colour of the house's walls where a photo has shown it.
+            spire_colours.append(shaded(triangles, COLOUR_OF.get(i, ROOF_COLOURS[i]) if of_wall else ROOF_COLOURS[i]))
         for roof, which in roofs:
             points.append(roof)
             index.append(which + count)
