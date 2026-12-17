@@ -19,7 +19,7 @@ Here the roof is cut into the flat planes it is made of instead:
      at least FEWEST points.
   4. What lies on no plane (a spire, a tower top, a chimney) is cut into
      clusters, and each cluster that is big enough becomes a flat part at its
-     own height.
+     own height. Not hits down a wall: a thin sheet of points at any height.
   5. Each part of the footprint, in cells of half a metre, is given the plane
      whose points are nearest.
   6. Where two planes meet, the line between them is worked out:
@@ -54,6 +54,9 @@ MERGE_SPREAD = 0.1  # metres: and are, if their points together lie this close t
 CLUSTER = 8         # points a part needs, of what lies on no plane
 LOOSE = 0.3         # metres: such points that lie this close to a plane are one
 ABOVE = 3.0         # metres: such points this far above the planes around them are a tower, kept as a flat part
+SHEET = 0.5         # metres: such points lying this thin in plan (spread), and more than ABOVE in height, may be hits down a wall
+LEVEL = 0.5         # metres: a roof's points lie this close to its height,
+LEVEL_SHARE = 0.5   # this share of them at least; hits down a wall do not
 GRID = 0.5          # metres: the cells in which the footprint is shared out among the planes
 STEEPEST = 70.0     # degrees: steeper is a wall or a tree, not a roof
 MEET_NEAR = 1.0     # metres: planes that cross this near where they touch meet there, at a ridge, hip or valley
@@ -177,6 +180,14 @@ def segment(points):
             # A small plane that grew from no seed: a dormer, a chimney's top.
             labels[cluster] = len(planes)
             planes.append((normal, offset))
+            continue
+        # Points in a thin sheet standing on its edge, at any height in it, are hits down
+        # a wall: the wall of a tower beside this roof, a gable. Not a roof, whatever is
+        # or is not around it. The edge of a higher roof is as thin, but lies at one height.
+        across = float(np.sqrt(max(np.linalg.eigvalsh(np.cov(p[:, :2].T))[0], 0)))
+        low, high = np.percentile(p[:, 2], [10, 90])
+        level = float(np.mean(np.abs(p[:, 2] - np.median(p[:, 2])) < LEVEL))
+        if across < SHEET and high - low > ABOVE and level < LEVEL_SHARE:
             continue
         # Points on no plane: a tower top or a spire stands well above the
         # planes around it, and keeps its height as a flat part; anything else

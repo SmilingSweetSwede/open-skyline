@@ -18,7 +18,7 @@ the surface model, again moving the ride as one stiff piece.
 Input:  the Panoramax catalogue; the photos are fetched at full size and
         kept in data/<area>/panoramax/sharp/. data/<area>/ground/*.tif.
 Output: out/<area>/cameras.json: for each photo its place in the grid,
-        its direction, and how far it leans.
+        its direction, how far it leans, and which way.
 
 Usage, from the repository root:
   docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline \\
@@ -196,6 +196,9 @@ def main():
                     # as Panoramax gives it: degrees from true north
                     "azimuth": round(float(np.degrees(np.arctan2(forward[0], forward[1])) + north) % 360, 2),
                     "lean": round(lean, 2), "ride": ride, "piece": number,
+                    # the whole direction, in the grid (east, north, up): the photo's middle looks along
+                    # forward, and its top is towards up. What looks up at a spire needs the lean too.
+                    "forward": [round(float(v), 5) for v in forward], "up": [round(float(v), 5) for v in up],
                 }
             if np.median(leans) > LEANING:
                 for k, n in enumerate(order):

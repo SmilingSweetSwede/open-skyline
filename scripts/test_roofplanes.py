@@ -78,3 +78,13 @@ inside = shapely.contains_xy(CHURCH, *outline_grid)
 bends = planes.creases((*outline_grid, inside), 0.5)
 assert len(bends) and np.sum(np.abs(bends[:, 1] - 6) < 0.3) > 30, "no creases along the ridge"
 print(f"ok  {len(bends)} spots on the lines where planes meet")
+
+# Hits down a wall are not a roof: a porch at the east end with no roof points of its own,
+# and the laser's hits down the gable wall above it, from 3 to 19 m.
+PORCH = shapely.box(48, 3, 53, 9)
+wall = np.column_stack([50.5 + rng.normal(0, 0.1, 30), rng.uniform(4, 8, 30), rng.uniform(3, 19, 30)])
+with_wall = build(shapely.union_all([CHURCH, PORCH]), np.vstack([points, wall]))
+flat = [p for p in with_wall["planes"] if p[1] == 0 and p[2] == 0 and p[0] < 19]
+assert not flat, f"hits down a wall made a flat roof at {flat[0][0]:.1f} m"
+assert len(with_wall["planes"]) == len(shape["planes"]), "hits down a wall changed the planes"
+print("ok  hits down a wall are not a roof")
