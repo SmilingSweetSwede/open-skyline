@@ -124,6 +124,7 @@ TOGETHER = 2         # the level whose squares are built side by side, each with
 EDGE = 256.0         # metres: the area built is widened to whole multiples of this
 MODEL_LICENCE = "CC BY-SA 4.0"
 WALL_COLOUR = (204, 196, 181)  # a wall nobody has photographed
+WALL_SHRINK = (1, 3, 6)  # how much smaller the wall pictures are on the finest level built, the one above it, and the rest
 SHEET = 2048         # pixels: width of the sheet a square's wall pictures are gathered on
 GROUND_EDGE = 0.6    # metres round a house lying in the photo that are drawn over too: eaves, and the lean is not exact
 OVER = 128.0         # metres: the most a square's photo reaches past it, for houses that do
@@ -318,7 +319,7 @@ def wall_sheet(pictures, places, colours, coarse):
     corner's place on it. A wall without a picture gets a small patch of its
     house's colour.
     """
-    shrink = 2 if coarse else 1
+    shrink = coarse     # times smaller than made
     items = {}
     for g in np.unique(pictures[pictures >= 0]):
         items[("picture", int(g))] = FACADES["pictures"][g][:, ::shrink, ::shrink]
@@ -580,7 +581,7 @@ def square(level, west, south, children=None):
     if wall_points:
         walls = np.vstack(wall_points)
         wall_image, wall_uv = wall_sheet(np.concatenate(wall_pictures), np.concatenate(wall_places),
-                                         np.concatenate(wall_colours), step > 2)
+                                         np.concatenate(wall_colours), WALL_SHRINK[min(DEPTH - 1 - level, len(WALL_SHRINK) - 1)])
         walls = local(walls[:, 0], walls[:, 1], walls[:, 2])
         quad = np.arange(0, len(walls), 4)[:, None]
         wall_index = (quad + np.array([0, 1, 2, 0, 2, 3])[None, :]).ravel()

@@ -14,11 +14,13 @@ How one wall gets its picture:
      PIECE metres.
   2. For each piece, the photos in front of it are candidates: between 3 and
      30 m away, not at too flat an angle, and with no building between the
-     camera and the wall. The best one is nearest to straight in front, at a
-     comfortable distance.
+     camera and the piece, from one end of it to the other. The best one is
+     nearest to straight in front, at a comfortable distance.
   3. Each point on the wall is looked up in that photo. A 360° picture is a
      map of directions, so the point's direction from the camera, as compass
-     bearing and angle above the horizon, says which pixel shows it.
+     bearing and angle above the horizon, says which pixel shows it. The
+     picture is cut from the photo at full size where scripts/match_photos.py
+     has fetched it.
 
 A photo's position and direction come from a phone-grade GPS and compass,
 and a few metres or degrees off is enough to put the house next door on a
@@ -111,7 +113,8 @@ CAMERA_HEIGHT = 2.0   # metres above ground: a camera on a helmet or a pole on a
 CHOICES = 5           # photos a piece of wall is chosen among, at most
 APART = 2.0           # metres between the cameras of two of them
 NOT_WALL = 0.3        # share of a picture that may be sky and leaves; above it the wall is left plain
-PIXELS = 4            # per metre of wall: enough to read windows and doors, and light to load
+PIXELS = 12           # per metre of wall: window bars and door frames show
+FINER = 2             # times finer a full-size photo is read, and evened out: no jagged lines
 
 FIT_ALONG = 12.0      # metres a ride's positions may be moved along its own direction
 FIT_ACROSS = 6.0      # metres they may be moved sideways
@@ -167,6 +170,15 @@ def picture(photo, folder):
         time.sleep(0.2)  # the photos are on a volunteer's server
     with MemoryFile(path.read_bytes()) as memory, memory.open() as src:
         return src.read([1, 2, 3])
+
+
+def sharp_picture(photo, folder):
+    """One photo at full size where scripts/match_photos.py has fetched it, else as picture() gives it."""
+    path = folder / "sharp" / f"{photo['id']}.jpg"
+    if not path.exists():
+        return picture(photo, folder), False
+    with MemoryFile(path.read_bytes()) as memory, memory.open() as src:
+        return src.read([1, 2, 3]), True
 
 
 def is_sky(image):
@@ -481,7 +493,7 @@ def not_wall(patch):
     return float((open_sky | leaves).mean())
 
 
-def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom):
+def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, finer=1):
     """
     One piece of wall cut out of a 360° photo (colours, rows, columns), as
     it is seen from outside: from its start on the left to its end on the
@@ -491,7 +503,10 @@ def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom):
     picture, and the heights it runs between; nothing where it shows mostly
     sky throughout.
     """
-    patch = straighten(image.transpose(1, 2, 0), camera, eye, azimuth, turn, start, end, top, bottom, PIXELS).transpose(2, 0, 1)
+    patch = straighten(image.transpose(1, 2, 0), camera, eye, azimuth, turn, start, end, top, bottom, PIXELS * finer).transpose(2, 0, 1)
+    if finer > 1:
+        tall, wide = patch.shape[1] // finer, patch.shape[2] // finer
+        patch = patch[:, :tall * finer, :wide * finer].reshape(3, tall, finer, wide, finer).mean(axis=(2, 4)).astype(np.uint8)
     if patch.shape[1] < 4 or patch.shape[2] < 4:
         return None
     tall = patch.shape[1]
@@ -629,8 +644,11 @@ def main():
                             break
                         if any(np.hypot(*(cameras[best] - cameras[n])) < APART for n in choice):
                             continue  # the photo next to one already chosen shows the same
-                        sight = shapely.LineString([cameras[best], middle + outward * 0.5])
-                        if not tree.query(sight, predicate="intersects").size:
+                        # Nothing may stand between the camera and the piece, its ends included:
+                        # a house that hides one end would be painted on the wall there.
+                        sights = [shapely.LineString([cameras[best], spot + outward * 0.5 + (middle - spot) * 0.1])
+                                  for spot in (start, middle, end)]
+                        if not any(tree.query(sight, predicate="intersects").size for sight in sights):
                             choice.append(int(best))
                     if choice:
                         pieces.append((start, end, int(i), float(properties[i]["height"]), choice[0], len(edges) - 1, choice))
@@ -651,6 +669,15 @@ def main():
                 kept.pop(next(iter(kept)))
             kept[n] = picture(photos[n], cache)
         return kept[n]
+
+    large = {}
+
+    def full_size(n):
+        if n not in large:
+            if len(large) > 4:
+                large.pop(next(iter(large)))
+            large[n] = sharp_picture(photos[n], cache)
+        return large[n]
 
     moved, fits = {}, []
     for e in sorted({q[5] for q in pieces}):
@@ -690,8 +717,9 @@ def main():
         for number in choice:
             if not np.isfinite(camera_z[number]):
                 continue
-            cut = wall_picture(cached(number), cameras[number] + shift, camera_z[number], photos[number]["azimuth"] + turned,
-                               turn, start, end, float(floor[n].max()) + height, float(floor[n].min()))
+            image, full = full_size(number)
+            cut = wall_picture(image, cameras[number] + shift, camera_z[number], photos[number]["azimuth"] + turned,
+                               turn, start, end, float(floor[n].max()) + height, float(floor[n].min()), FINER if full else 1)
             if cut is not None and (best is None or cut[0] < best[0][0]):
                 best = (cut, number)
             if best is not None and best[0][0] <= NOT_WALL / 2:

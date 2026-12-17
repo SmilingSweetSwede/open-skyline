@@ -133,7 +133,7 @@ Central Uppsala: 5,752 houses measured, 1,537 believed, 13,607 of 28,417 buildin
 
 Aerial data sees roofs, not walls. Street-level photos see walls, not roofs. Panoramax is an open, federated archive of such photos, often 360° sequences, and Uppsala alone has over 100,000 of them.
 
-The 3D model already knows where every wall stands, so the photos only have to supply the picture. `scripts/facades.py` cuts each wall into pieces, picks for each the photo that sees it best (close, straight in front, nothing in between), and looks every point of the wall up in that 360° picture by its compass bearing and its angle above the horizon.
+The 3D model already knows where every wall stands, so the photos only have to supply the picture. `scripts/facades.py` cuts each wall into pieces, picks for each the photo that sees it best (close, straight in front, nothing between the camera and the piece from one end to the other), and looks every point of the wall up in that 360° picture by its compass bearing and its angle above the horizon.
 
 A photo's position and direction come from a phone-grade GPS and compass, and a few metres off puts the house next door on the wall. So the photos are first fitted to the model by their skylines: where the sky ends in a picture is compared with the skyline the surface model shows from the same spot. The photos of one ride are fitted together, since they are wrong in the same way: one shift along the ride, one sideways and one turn for all of them, and then a small correction per photo that it shares with its neighbours.
 
@@ -142,6 +142,8 @@ Better still, `scripts/match_photos.py` matches the photos to each other with CO
 Photos that were not matched are fitted once more per wall, to that wall: moved and turned together until the roofline they show against the sky, trees left out, lies where the surface model has the wall's eaves and corners. Without either a picture sits a few metres off, and shows the sky or the house next door at a corner.
 
 The pictures are painted straight onto the model's own walls by `scripts/mesh.py`, so a facade is the surface of the house, not a sign hung in front of it. The house's other walls take the typical colour of its photographed ones. A wall is shown from one photo as far as possible, because every change of photo along a wall is a seam that never quite joins. Where the model's wall reaches above the real eaves the photo shows sky, and the picture is cut there.
+
+The pictures are made at 12 pixels per metre of wall, cut from the photo at full size where `scripts/match_photos.py` has fetched it, read twice as fine and evened out. The finest level of the model shows them whole, the level above at a third, the rest at a sixth. Central Uppsala: 777 walls with a picture, 38 MB, in half an hour.
 
 A first test on one street in Uppsala, one bike ride of 74 photos: the ride was 7 m behind its recorded positions and its compass 12° off, and 104 walls got a picture, in 0.1 MB at four pixels per metre. Brick and plaster, windows and doors land on the right houses. What remains wrong: trees and statues standing in front, a seam on walls too long for one photo, and walls no photo sees. Expect facades only along photographed streets, and nothing for courtyards. Reconstructing shape from the photos (photogrammetry, Gaussian splatting) is not built.
 
