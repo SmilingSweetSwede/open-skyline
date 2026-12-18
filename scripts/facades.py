@@ -52,7 +52,8 @@ eaves the photo shows sky, and the picture is cut there. The same at a
 corner that stands free: a picture that runs a little past the house shows
 a strip of sky at its end, which is cut away. A picture with blue sky far
 down into it shows something else than the wall, a street or the house
-behind, and is not used; nor are pictures of walls lower than a storey and
+behind, and is not used. What little sky is left, between gables and
+beside dormers, is painted over in the wall's colour. Nor are pictures of walls lower than a storey and
 a half, which from the street are mostly fence and hedge. Trees, cars and
 people still end up on the walls.
 
@@ -549,6 +550,26 @@ def sky_through(patch):
     return bool(len(edges) and (edges[1::2] - edges[::2]).max() >= THROUGH_WIDE * PIXELS)
 
 
+def without_sky(patch):
+    """
+    A wall's picture with the sky painted over. Between gables and dormers,
+    and where the picture runs a little past the house, a photo shows sky
+    that the wall on the model does not have. Blue that is open to the top
+    or a side of the picture is given the wall's own colour, the middle
+    colour of the rest. Blue with wall round it is a window, and stays.
+    """
+    blue = blue_sky(patch)
+    reached = blue & ((np.cumsum(~blue, axis=0) < 2) | (np.cumsum(~blue, axis=1) < 2)
+                      | (np.cumsum(~blue[:, ::-1], axis=1)[:, ::-1] < 2))
+    if not reached.any() or reached.all():
+        return patch
+    # Once more from what was reached, downwards: sky behind a chimney or under a wire.
+    reached |= blue & (np.cumsum(~(blue & reached.any(axis=0)[None, :]), axis=0) < 4)
+    patch = patch.copy()
+    patch[:, reached] = np.median(patch[:, ~reached], axis=1).astype(np.uint8)[:, None]
+    return patch
+
+
 def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, finer=1):
     """
     One piece of wall cut out of a 360° photo (colours, rows, columns), as
@@ -578,7 +599,7 @@ def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, fin
     patch = patch[:, :, left:patch.shape[2] - right]
     if sky_through(patch):
         return None
-    return not_wall(patch), patch, top, bottom
+    return not_wall(patch), without_sky(patch), top, bottom
 
 
 def fitted_cameras(area, bbox, sequence=None):

@@ -56,3 +56,14 @@ colours do not agree (largest channel apart by 54 of 255 at the median;
 colour apart from brightness no nearer than saying "grey"; correlation of
 red-minus-blue 0.13, 0.25 for sunlit strips only). The strips are a few
 pixels wide, half of them in shade, and under the eaves. Not used.
+
+## Round 2: sky left in a picture is painted over (kept)
+
+Between gables and beside dormers, and where a picture runs a little past
+the house, blue sky showed on the walls. Blue that is open to the top or a
+side of a picture now gets the wall's own colour (`facades.without_sky`);
+windows, with wall round them, keep theirs.
+
+- Pictures with a fifth or more blue sky at one end: 31.6 % → 5.9 %.
+- Two close views before and after: the sky is gone, nothing new is wrong.
+- Not mended: a side wall that shows another house altogether.

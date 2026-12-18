@@ -63,5 +63,12 @@ results += [
     through("mirroring glass under the eaves", shaft, False),
     through("a pale wall under cloud", wall(PLASTER), False),
 ]
+gabled = wall(BRICK)
+gabled[:, :10, :20] = np.array(SKY)[:, None, None]            # sky beside a gable, in a corner of the picture
+painted = facades.without_sky(gabled)
+left = facades.blue_sky(painted)
+ok = not left[:10, :20].any() and left.sum() == facades.blue_sky(wall(BRICK)).sum()
+print(("ok   " if ok else "FAIL ") + "sky in a corner is painted over, the windows keep their blue")
+results.append(ok)
 print(f"{sum(results)} of {len(results)} ok")
 raise SystemExit(0 if all(results) else 1)
