@@ -45,5 +45,23 @@ results = [
     check("more than is believed is left alone", wall(BRICK, left=4.0), [0, 0]),
     check("the house next door is not sky", wall(BRICK, left=1.5, beside=(200, 170, 90)), [0, 0]),
 ]
+
+
+def through(name, patch, wanted):
+    got = facades.sky_through(patch)
+    print(("ok   " if got == wanted else "FAIL ") + f"{name}: {got}, wanted {wanted}")
+    return got == wanted
+
+
+street = wall(BRICK)
+street[:, :TALL // 2, 5 * facades.PIXELS:8 * facades.PIXELS] = np.array(SKY)[:, None, None]   # a street seen between two houses
+shaft = wall(BRICK)
+shaft[:, 6:, 6 * facades.PIXELS:7 * facades.PIXELS] = np.array(SKY)[:, None, None]            # glass that mirrors the sky, wall above it
+results += [
+    through("a wall with windows", wall(BRICK), False),
+    through("a street down the middle", street, True),
+    through("mirroring glass under the eaves", shaft, False),
+    through("a pale wall under cloud", wall(PLASTER), False),
+]
 print(f"{sum(results)} of {len(results)} ok")
 raise SystemExit(0 if all(results) else 1)

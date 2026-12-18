@@ -50,7 +50,10 @@ A wall is shown from one photo as far as possible, since every change of
 photo along a wall is a seam. Where the model's wall reaches above the real
 eaves the photo shows sky, and the picture is cut there. The same at a
 corner that stands free: a picture that runs a little past the house shows
-a strip of sky at its end, which is cut away. Trees, cars and
+a strip of sky at its end, which is cut away. A picture with blue sky far
+down into it shows something else than the wall, a street or the house
+behind, and is not used; nor are pictures of walls lower than a storey and
+a half, which from the street are mostly fence and hedge. Trees, cars and
 people still end up on the walls.
 
 This script only makes the pictures: one per wall, with the wall's place
@@ -521,6 +524,31 @@ def sky_beside(patch):
     return found
 
 
+THROUGH_DEEP = 0.35         # share of a picture's height that blue sky reaches down from its top edge...
+THROUGH_WIDE = 0.5          # ...over this many metres side by side: the photo looks past the house there
+WALL_LOWEST = 4.5           # metres: lower walls get no picture. From the street a shed or a garage
+                            # is mostly its fence, its hedge and the cars in front of it
+
+
+def blue_sky(patch):
+    """Which pixels of a picture (colours, rows, columns) are clearly blue sky. Cloud is left out: plaster is as pale."""
+    red, green, blue = patch.astype(np.int16)
+    return (blue > red + 10) & (blue > green - 5) & (blue > 90)
+
+
+def sky_through(patch):
+    """
+    Whether a wall's picture shows sky where the wall should be: blue from
+    the top edge far down, over a stretch of the wall. The photo then looks
+    down a street, past a corner or over a house lower than the model has
+    it, and what it shows is not this wall. Windows mirror the sky too, but
+    have wall above them.
+    """
+    deep = (np.cumsum(~blue_sky(patch), axis=0) < 2).sum(axis=0) > THROUGH_DEEP * patch.shape[1]
+    edges = np.flatnonzero(np.diff(np.r_[0, deep.astype(np.int8), 0]))
+    return bool(len(edges) and (edges[1::2] - edges[::2]).max() >= THROUGH_WIDE * PIXELS)
+
+
 def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, finer=1):
     """
     One piece of wall cut out of a 360° photo (colours, rows, columns), as
@@ -530,7 +558,7 @@ def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, fin
     row that is mostly house. Sky beside the house at either end is cut
     away too, and the rest fills the wall. Returns how much of it is not
     wall, the picture, and the heights it runs between; nothing where it
-    shows mostly sky throughout.
+    shows mostly sky throughout, or sky where the wall should be.
     """
     patch = straighten(image.transpose(1, 2, 0), camera, eye, azimuth, turn, start, end, top, bottom, PIXELS * finer).transpose(2, 0, 1)
     if finer > 1:
@@ -548,6 +576,8 @@ def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, fin
         top -= cut / tall * (top - bottom)
     left, right = sky_beside(patch)
     patch = patch[:, :, left:patch.shape[2] - right]
+    if sky_through(patch):
+        return None
     return not_wall(patch), patch, top, bottom
 
 
@@ -656,7 +686,7 @@ def main():
             ring = shapely.get_coordinates(orient(polygon.simplify(0.05), 1.0).exterior)
             for a, b in zip(ring[:-1], ring[1:]):
                 length = float(np.hypot(*(b - a)))
-                if length < 2:
+                if length < 2 or float(properties[i]["height"]) < WALL_LOWEST:
                     continue
                 outward = np.array([b[1] - a[1], a[0] - b[0]]) / length
                 edges.append((a, b, int(i)))

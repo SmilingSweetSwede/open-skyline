@@ -8,9 +8,8 @@ Each run adds a line to bench/scores.jsonl:
 
   walls           metres of wall on the houses round the pictured walls
   pictured        share of those metres that have a picture from a photo
-  sky             share of the pictures' pixels that are sky
-  sky_end         share of pictures with a fifth or more sky at one end
-  sky_inside      share of pictures with a strip of sky from top to bottom inside them
+  sky_end         share of pictures with a fifth or more blue sky at one end
+  sky_through     share of pictures with sky where the wall should be (facades.sky_through)
   roofs_sure      the middle roof's confidence in its shape, 0 to 1
   roofs_planes    roofs built from planes found in the laser points
   lean            share of houses whose roof is drawn where the aerial photo shows it
@@ -32,7 +31,7 @@ import numpy as np
 import rasterio
 import shapely
 
-from facades import PIXELS, is_sky
+from facades import PIXELS, blue_sky, sky_through
 from surface import read_footprints
 
 REPO = Path(__file__).resolve().parent.parent
@@ -41,8 +40,6 @@ SCORES = REPO / "bench" / "scores.jsonl"
 
 END = 1.5          # metres at each end of a picture that count as its end
 END_SKY = 0.2      # share of sky there that is too much
-STRIP = 0.5        # metres: a strip of sky this wide, top to bottom, is a gap between houses
-STRIP_SKY = 0.7    # share of a column that is sky for it to belong to such a strip
 
 
 def wall_pictures(path):
@@ -55,16 +52,10 @@ def wall_pictures(path):
 
 
 def picture_faults(patch):
-    """What is wrong with one wall's picture: its share of sky, sky at an end, a strip of sky inside."""
-    sky = is_sky(patch)
+    """What is wrong with one wall's picture: blue sky at an end, and sky where the wall should be."""
+    sky = blue_sky(patch)
     end = min(max(2, int(END * PIXELS)), sky.shape[1] // 3)
-    columns = sky.mean(axis=0) > STRIP_SKY
-    inner = columns[end:sky.shape[1] - end]
-    run, longest = 0, 0
-    for column in inner:
-        run = run + 1 if column else 0
-        longest = max(longest, run)
-    return float(sky.mean()), bool(max(sky[:, :end].mean(), sky[:, -end:].mean()) >= END_SKY), bool(longest >= STRIP * PIXELS)
+    return bool(max(sky[:, :end].mean(), sky[:, -end:].mean()) >= END_SKY), sky_through(patch)
 
 
 def score(area):
@@ -82,8 +73,7 @@ def score(area):
         numbers.update(
             walls=round(total), pictures=len(walls),
             pictured=round(float(np.hypot(walls[:, 3] - walls[:, 1], walls[:, 4] - walls[:, 2]).sum()) / total, 4),
-            sky=round(float(faults[:, 0].mean()), 4), sky_end=round(float(faults[:, 1].mean()), 4),
-            sky_inside=round(float(faults[:, 2].mean()), 4))
+            sky_end=round(float(faults[:, 0].mean()), 4), sky_through=round(float(faults[:, 1].mean()), 4))
     if (out / "roofs.json").exists():
         parts = [part for roof in json.loads((out / "roofs.json").read_text()) for part in roof]
         numbers.update(roofs_sure=round(statistics.median(part["confidence"] for part in parts), 3),

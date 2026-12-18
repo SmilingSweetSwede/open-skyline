@@ -16,3 +16,17 @@ again.
   half a metre off, as much as the error it was to mend; of 36 pictures
   moved, about 5 got better and 7 worse.
 - Sky cut from the ends of a wall's picture: kept (f4b0de2). The baseline.
+
+## Round 1: wrong pictures off the walls (kept)
+
+A picture with blue sky from its top edge far down, over half a metre of
+wall or more, shows a street, the house behind or a corner, not the wall:
+not used (`facades.sky_through`). Nor are pictures of walls under 4.5 m,
+which from the street are fence, hedge and parked cars.
+
+- 779 → 700 pictures; pictures with sky where the wall should be 3.7 % → 0.
+- Of the 29 that the sky rule threw out, about 17 were wrong and 8 were
+  fine (glass stairwells and balconies that mirror the sky up to the eaves).
+- Tried first and dropped: the share of a picture that is sky. Pale walls
+  and mirroring windows count as sky; 200 of 779 were over the limit, most
+  of them good pictures.
