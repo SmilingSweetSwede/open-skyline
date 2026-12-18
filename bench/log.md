@@ -91,3 +91,21 @@ river and square views are as before: the trees along the river stand.
 
 - A bridge is now flat on the water, with the photo of its deck. A deck
   that stands free on its own is not built.
+
+## Round 6: trees get crowns (kept, a small gain)
+
+A tree was a clump of spikes: full height in one cell and the ground in the
+next, where the laser slipped between the twigs. Now the cells where a good
+share of the laser's hits went on through (foliage; roofs and sheds do not
+let it) are closed to one crown and lowered towards its edge
+(`surface.rounded`).
+
+- River, houses and square views before and after: the trees are fuller and
+  rounder, greener down their sides; nothing else has moved.
+- Still cones more than trees. A height map cannot hold a crown over a trunk.
+
+## Street photos in Göteborg: none to try
+
+The Panoramax catalogue has no photo at all in central Göteborg (0 in the
+area built; 634 in the whole town, the 360° ones in Partille). Facades from
+street photos cannot be checked on a second town until somebody rides there.

@@ -66,6 +66,7 @@ import warnings
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import cv2
 import laspy
 import numpy as np
 import rasterio
@@ -92,6 +93,11 @@ FILL_ROUNDS = 3      # how many cells a gap may be closed from its neighbours
 FINE = 0.5           # metres per cell once walls are straightened: the width of a wall's drop
 MIN_ROOF = 2.0       # metres above ground: lower than this inside a footprint is not its roof
 EDGE = 1.0           # metres outside a footprint where the laser may still have hit its roof
+TREE_LOWEST = 2.0    # metres above ground: lower than this is not rounded as a tree
+LEAFY = 0.15         # share of the hits round a cell that went on through: more is a tree
+LEAF_AROUND = 5      # cells: the side of the square that share is counted in
+CROWN = 4            # cells in from a crown's edge where it has its full height
+CROWN_FOOT = 0.4     # share of its height a crown keeps at its very edge
 CLUTTER = 2          # cells: what is no wider than twice this is clutter, not a tree
 CLUTTER_HEIGHT = 0.5 # metres above ground below which nothing is cleared
 SIZE = 512
@@ -183,6 +189,51 @@ def put_down(tiles, transform, ground):
     level = np.where(np.isnan(level), highest_around(level), level)
     level = level.repeat(WATER_BLOCK, axis=0).repeat(WATER_BLOCK, axis=1)[:high, :wide]
     return (bridge > 0) | (ground <= level + WATER_ABOVE)
+
+
+def seen_through(tiles, transform, size):
+    """
+    The share of the laser's hits round each cell that were not the last of
+    their pulse: the pulse went on through. Foliage and twigs let it; a roof,
+    a wall or the ground does not, but at its very edge.
+    """
+    high, wide = size
+    west, north = transform.c, transform.f
+    hits, through = np.zeros(high * wide, np.float32), np.zeros(high * wide, np.float32)
+    for laz in tiles:
+        las = laspy.read(laz)
+        keep = ~np.isin(np.asarray(las.classification), NOISE)
+        col = np.clip(((np.asarray(las.x)[keep] - west) / CELL).astype(np.int64), 0, wide - 1)
+        row = np.clip(((north - np.asarray(las.y)[keep]) / CELL).astype(np.int64), 0, high - 1)
+        on = (np.asarray(las.return_number) < np.asarray(las.number_of_returns))[keep]
+        hits += np.bincount(row * wide + col, minlength=high * wide)
+        through += np.bincount(row * wide + col, weights=on, minlength=high * wide)
+    around = (LEAF_AROUND, LEAF_AROUND)
+    hits, through = (cv2.blur(v.reshape(size), around) for v in (hits, through))
+    return through / np.maximum(hits, 1e-6)
+
+
+def rounded(rest, ground, through):
+    """
+    The trees with rounded crowns. As measured, in cells of a metre, a tree
+    is a clump of spikes: full height in one cell, the ground in the next
+    where the laser slipped through, with the photo smeared down every drop.
+    Each tree is closed to one crown, lowered towards its edge and kept at
+    its height in the middle. Trees are what stands above the ground and lets the laser through;
+    a shed with no footprint, a wall or a rock does not and stays as it is.
+    """
+    above = np.nan_to_num(rest - ground, nan=0.0).astype(np.float32)
+    # Between the twigs the laser reached the ground: a crown is as high there as beside.
+    whole = np.ones((3, 3), np.uint8)
+    above = np.maximum(above, cv2.erode(cv2.dilate(above, whole), whole))
+    tree = ((above > TREE_LOWEST) & (through > LEAFY)).astype(np.uint8)
+    inside = cv2.distanceTransform(tree, cv2.DIST_L2, 5)
+    # How far in the middle of this crown is: a small tree is rounded over its own width.
+    reach = 2 * CROWN + 1
+    middle = np.minimum(cv2.dilate(inside, np.ones((reach, reach), np.uint8)), CROWN)
+    share = np.sqrt(np.clip(inside / np.maximum(middle, 1.0), 0.0, 1.0))
+    share = np.maximum(share, CROWN_FOOT)
+    return np.where(tree > 0, ground + above * share, rest).astype(np.float32)
 
 
 def highest_around(values):
