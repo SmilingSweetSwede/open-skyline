@@ -45,3 +45,14 @@ outline. All eight views look more like a town; nothing new is wrong.
 - A pink lump in one view was the viewer not done loading (bigger tiles,
   172 MB from 138): scripts/shots.sh now waits longer.
 - The numbers do not see this round: the scorecard counts photos only.
+
+## Round 4a: wall colours from the aerial photo (dropped)
+
+Where a house leans in the aerial photo, a strip of its wall shows between
+the footprint and the roof's edge. Read its colour (median of the strip)
+and paint the drawn walls with it: 4,467 of 28,417 houses got a colour.
+Checked against the 195 houses that also have street photos: the two
+colours do not agree (largest channel apart by 54 of 255 at the median;
+colour apart from brightness no nearer than saying "grey"; correlation of
+red-minus-blue 0.13, 0.25 for sunlit strips only). The strips are a few
+pixels wide, half of them in shade, and under the eaves. Not used.
