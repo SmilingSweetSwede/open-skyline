@@ -67,3 +67,16 @@ windows, with wall round them, keep theirs.
 - Pictures with a fifth or more blue sky at one end: 31.6 % → 5.9 %.
 - Two close views before and after: the sky is gone, nothing new is wrong.
 - Not mended: a side wall that shows another house altogether.
+
+## Check on a second town: Göteborg, the whole chain untouched
+
+Central Göteborg (Lantmäteriet's data, 5.1 GB) through heights, ortho,
+roofs, surface, roofshapes, lean and mesh with nothing changed: it ran, in
+12 minutes, and looks like Uppsala does. 27,030 of 29,671 houses measured,
+5,167 roofs of planes, median confidence 0.75 (Uppsala 0.76), 22,633 houses
+get a lean, typically 0.13 (Uppsala 0.22).
+
+Wrong, and not seen in Uppsala:
+- A bridge over the river and something at the quay (a ship or cranes)
+  stand as curtains: the surface is drawn from their top straight down to
+  the water. Uppsala has no high bridge.
