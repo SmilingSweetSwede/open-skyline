@@ -125,3 +125,13 @@ step is changed. Six views before and after:
 - Taken in early spring with a low sun: long shadows, and bare trees that
   the photo paints grey. Lantmäteriet's photo of Göteborg is bare too.
 - Not looked for elsewhere: Uppsala publishes no such photo openly.
+
+## Round 8: a roof's colour is read where the photo shows the roof (kept, a small gain)
+
+`roofs.py` read each roof's colour straight above its footprint, where the
+photo of a tall house shows part wall and part street. With `lean.json`
+there, it reads where the roof is shown. It now runs after `lean.py`.
+
+- Uppsala: a roof's pixels are typically 14.8 of 255 apart, from 15.5.
+- The colour is used for spires, walls on roofs and the flat map, not for
+  the roofs of the 3D model, which have the photo itself: little to see.

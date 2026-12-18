@@ -20,10 +20,11 @@ A building too small to shrink, a shed or a garage, is read over its whole
 footprint instead. If even that holds no pixel it keeps no roof colour, and
 the viewer draws it in its plain colour.
 
-Known weakness: the orthophoto is not a true orthophoto. It is corrected for
-the ground, not for buildings, so a tall building leans away from the camera
-and its roof lies beside its footprint in the picture. A high-rise can
-therefore get the colour of its own wall or of the street behind it.
+The orthophoto is not a true orthophoto. It is corrected for the ground, not
+for buildings, so a tall building leans away from the camera and its roof
+lies beside its footprint in the picture. Where scripts/lean.py has measured
+that (out/<area>/lean.json), the colour is read where the roof is shown.
+Without it a high-rise can get the colour of its own wall or of the street.
 
 The photo is read at a quarter of its resolution (0.64 m per pixel), which
 is plenty for one colour per roof and sixteen times less to read.
@@ -47,6 +48,7 @@ from pathlib import Path
 import numpy as np
 import rasterio
 import shapely
+import shapely.affinity
 from pyproj import Transformer
 from rasterio import features
 from rasterio.enums import Resampling
@@ -111,6 +113,17 @@ def main():
     footprints = shapely.transform(
         footprints, lambda c: np.column_stack(to_photo.transform(c[:, 0], c[:, 1]))
     )
+    # The photo shows a roof beside its footprint, further the higher the house
+    # (scripts/lean.py). Where that is known the colour is read where the roof is shown.
+    lean = OUT / args.area / "lean.json"
+    if lean.exists():
+        moves = np.array(json.loads(lean.read_text()))
+        if len(moves) == len(footprints):
+            heights = np.array([float(f["properties"].get("height") or 0.0) for f in buildings["features"]])
+            moves = moves * heights[:, None]
+            moved = np.flatnonzero(moves.any(axis=1))
+            footprints[moved] = [shapely.affinity.translate(footprints[i], *moves[i]) for i in moved]
+            print(f"{len(moved)} roofs read where the photo shows them, from out/{args.area}/lean.json")
     inner = shapely.buffer(shapely.make_valid(footprints), -SHRINK)
     print(f"{len(footprints)} buildings, {len(photos)} orthophotos")
 
@@ -131,7 +144,7 @@ def main():
     small_colours, small_starts = read(footprints, only=~enough, touched=True)
     print(f"{int(enough.sum())} read inside the shrunken footprint, {int((~enough).sum())} over the whole one")
 
-    coloured = 0
+    coloured, spread = 0, []
     for i, feature in enumerate(buildings["features"]):
         if enough[i]:
             roof = colours[starts[i]:starts[i + 1]]
@@ -140,12 +153,13 @@ def main():
         feature["properties"].pop("roof", None)
         if len(roof):
             r, g, b = np.median(roof, axis=0).astype(int)
+            spread.append(float(roof.std(axis=0).mean()))
             feature["properties"]["roof"] = f"#{r:02x}{g:02x}{b:02x}"
             coloured += 1
 
     with open(target, "w") as f:
         json.dump(buildings, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"coloured {coloured} of {len(footprints)} roofs")
+    print(f"coloured {coloured} of {len(footprints)} roofs; a roof's pixels are typically {np.median(spread):.1f} of 255 apart")
     print(f"wrote {target.relative_to(REPO)} ({target.stat().st_size / 1e6:.1f} MB)")
 
 

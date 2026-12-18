@@ -164,11 +164,11 @@ python3 scripts/fetch_sweden.py --download      # asks for the account; 7.6 GB f
 docker build -t open-skyline .
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/heights.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/ortho.py
-docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofs.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/surface.py   # optional, for ?surface=1
 
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofshapes.py   # roof shapes, for mesh.py
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/lean.py         # how the aerial photo leans, for mesh.py
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/roofs.py        # roof colours, read where the photo shows each roof
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/match_photos.py --bbox 17.630,59.856,17.640,59.860   # optional, places the photos exactly
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/facades.py --bbox 17.630,59.856,17.640,59.860   # optional, wall pictures from Panoramax
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/mesh.py --bbox 17.615,59.850,17.652,59.867   # optional, for viewer/cesium.html
