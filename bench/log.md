@@ -30,3 +30,18 @@ which from the street are fence, hedge and parked cars.
 - Tried first and dropped: the share of a picture that is sky. Pale walls
   and mirroring windows count as sky; 200 of 779 were over the limit, most
   of them good pictures.
+
+## Round 3 (taken before round 2): walls without a photo are drawn (kept)
+
+85 % of the metres of wall have no photo and stood as blank boxes, which
+is what makes the model look least like a town. They are now drawn with
+rows of windows (`scripts/walls.py`), one picture per straight run of the
+outline. All eight views look more like a town; nothing new is wrong.
+
+- First try drew one picture per stretch of outline: the outlines are cut
+  every few metres, so no stretch was long enough for a window and the
+  walls came out striped. One picture per straight run mends it.
+- The cathedral's towers got windows: houses with a spire now get none.
+- A pink lump in one view was the viewer not done loading (bigger tiles,
+  172 MB from 138): scripts/shots.sh now waits longer.
+- The numbers do not see this round: the scorecard counts photos only.

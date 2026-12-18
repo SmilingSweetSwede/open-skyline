@@ -18,8 +18,8 @@ import json
 for v in json.load(open('bench/views.json')):
     print(v['name'], v['view'], v['at'])
 " | while read -r name view at; do
-    timeout 180 "$chrome" --no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist \
-        --window-size=1300,900 --virtual-time-budget=60000 --screenshot="out/$area/bench/$label/$name.png" \
+    timeout 400 "$chrome" --no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist \
+        --window-size=1300,900 --virtual-time-budget=150000 --screenshot="out/$area/bench/$label/$name.png" \
         "http://127.0.0.1:8765/viewer/cesium.html?view=$view&at=$at&sharp=1" >/dev/null 2>&1 || echo "no picture of $name"
     echo "$name"
 done

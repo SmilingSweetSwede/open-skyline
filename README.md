@@ -47,7 +47,7 @@ Footprints help where they exist. `surface.py` then sharpens the surface along e
 
 ### A real 3D model, as 3D Tiles
 
-A map engine's terrain cannot stand a wall straight. A mesh of triangles can. `scripts/mesh.py` builds one from the same sources: the ground and trees as a grid over the surface model, each roof in the shape fitted to the laser points inside its footprint (see below), and a straight wall along every footprint edge. The photo is laid on ground and roofs. Walls are one plain colour, since no source here sees them.
+A map engine's terrain cannot stand a wall straight. A mesh of triangles can. `scripts/mesh.py` builds one from the same sources: the ground and trees as a grid over the surface model, each roof in the shape fitted to the laser points inside its footprint (see below), and a straight wall along every footprint edge. The photo is laid on ground and roofs. No source here sees the walls from the air: a wall gets its picture from a street-level photo where there is one (see below), and is otherwise drawn, rows of windows on its house's colour.
 
 The result is [3D Tiles](https://www.ogc.org/standards/3dtiles/), the open standard for large 3D models: squares of 4096 down to 256 m at five levels of detail, each one glTF file. `--levels 6` adds a sharper sixth. The two coarsest levels are a whole town in 150 kB, so a viewer has something to show within a second. `viewer/cesium.html` shows it with [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0), without a Cesium ion account. The same files can be shown with deck.gl or three.js.
 
@@ -144,6 +144,12 @@ Photos that were not matched are fitted once more per wall, to that wall: moved 
 The pictures are painted straight onto the model's own walls by `scripts/mesh.py`, so a facade is the surface of the house, not a sign hung in front of it. The house's other walls take the typical colour of its photographed ones. A wall is shown from one photo as far as possible, because every change of photo along a wall is a seam that never quite joins. Where the model's wall reaches above the real eaves the photo shows sky, and the picture is cut there.
 
 The pictures are made at 12 pixels per metre of wall, cut from the photo at full size where `scripts/match_photos.py` has fetched it, read twice as fine and evened out. The finest level of the model shows them whole, the level above at a third, the rest at a sixth. Central Uppsala: 777 walls with a picture, 38 MB, in half an hour.
+
+Not every picture is of its wall. A photo placed a few metres wrong looks down the street, past a corner, or over a house lower than the model has it. Such a picture has blue sky from its top edge far down into it, and is not used; a strip of sky at a picture's end, beside the house, is cut away. Walls under 4.5 m get no picture: from the street a shed is mostly its fence and the cars before it. In central Uppsala 700 walls have a picture from a photo, 15 % of the metres of wall there.
+
+### Walls nobody has photographed
+
+The rest would stand as blank boxes, and a town of blank boxes does not look like a town. So `scripts/mesh.py` draws them (`scripts/walls.py`) as most walls are built: storeys three metres high, a window every few metres, the same on every floor, in the house's colour where a photo has shown it. Nothing of it is measured but the wall's length and height. It says "a house with windows", not what this house looks like. Churches and towers (houses with a spire) get no windows. `--plain-walls` leaves the walls one colour.
 
 A first test on one street in Uppsala, one bike ride of 74 photos: the ride was 7 m behind its recorded positions and its compass 12° off, and 104 walls got a picture, in 0.1 MB at four pixels per metre. Brick and plaster, windows and doors land on the right houses. What remains wrong: trees and statues standing in front, a seam on walls too long for one photo, and walls no photo sees. Expect facades only along photographed streets, and nothing for courtyards. Reconstructing shape from the photos (photogrammetry, Gaussian splatting) is not built.
 

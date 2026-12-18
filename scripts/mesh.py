@@ -101,6 +101,7 @@ from shapely.geometry.polygon import orient
 from roofdetails import wall_inside
 from roofshapes import Outline, creases, height, raised
 from roofspires import EDGE as SPIRE_EDGE, distance as spire_distance
+from walls import drawn
 from surface import CELL, close_gaps, ground_under, highest_per_cell, read_footprints, roofs_and_rest
 
 REPO = Path(__file__).resolve().parent.parent
@@ -128,6 +129,7 @@ WALL_SHRINK = (1, 3, 6)  # how much smaller the wall pictures are on the finest 
 SHEET = 2048         # pixels: width of the sheet a square's wall pictures are gathered on
 GROUND_EDGE = 0.6    # metres round a house lying in the photo that are drawn over too: eaves, and the lean is not exact
 OVER = 128.0         # metres: the most a square's photo reaches past it, for houses that do
+STRAIGHT = 0.999     # cosine of the angle between two stretches of an outline that are still one wall
 WALL_FOOT = 1.0      # metres a wall continues below the ground, so no gap shows on a slope
 A, F = 6378137.0, 1 / 298.257223563  # the WGS84 ellipsoid
 
@@ -136,6 +138,7 @@ ROOF = REST = WHOLE = GROUND = TRANSFORM = CRS = TO_LONLAT = ORIGIN = AXES = TRE
 FOOTPRINTS = HEIGHTS = POINTS = PHOTOS = None
 BOUNDS = None        # west, south, east, north of the area built
 SHAPES = None        # the roof shape of each part of each building, from scripts/roofshapes.py
+DRAWN_WALLS = True   # walls without a photo are drawn with windows; --plain-walls leaves them one colour
 FACADES = None       # the walls that have a picture: their places, heights and pictures
 FACADES_OF = {}      # for each building, which of them are its own
 COLOUR_OF = {}       # for each building with a picture, its typical wall colour
@@ -178,7 +181,7 @@ def building(index, step):
     faces. For each face, which wall picture it shows (-1: none) and where in
     that picture each of its corners is.
     """
-    roof_points, wall_points, wall_pictures, wall_places, spire_points = [], [], [], [], []
+    roof_points, wall_points, wall_pictures, wall_places, spire_points, wall_sizes = [], [], [], [], [], []
     for part, polygon in enumerate(polygons(FOOTPRINTS[index])):
         whole = polygon
         if step > 1:
@@ -286,10 +289,31 @@ def building(index, step):
                 ], axis=1)
                 picture[on] = g
                 place[on] = corners[on]
+            # A wall without a photo is drawn (scripts/walls.py): one picture for each straight run of
+            # the outline, from the ground at its lowest to its top at its highest.
+            along = b - a
+            long = np.hypot(along[:, 0], along[:, 1])
+            ahead = along / np.maximum(long, 1e-9)[:, None]
+            turns = np.r_[True, (ahead[1:] * ahead[:-1]).sum(axis=1) < STRAIGHT]
+            run = np.cumsum(turns) - 1
+            first = np.nonzero(turns)[0]
+            before = np.cumsum(long) - long
+            before -= before[first][run]
+            whole = np.maximum(np.add.reduceat(long, first)[run], 1e-6)
+            high = np.maximum.reduceat(np.maximum(za, zb), first)[run]
+            low = np.minimum.reduceat(np.minimum(ga, gb), first)[run] + WALL_FOOT
+            # A house with a spire is a church or a tower: no rows of windows on those.
+            spired = any((each or {}).get("spires") for each in (SHAPES[index] if SHAPES else ()))
+            size = np.column_stack([np.zeros_like(whole) if spired else whole, high - low])
+            down = np.clip((high[:, None] - np.column_stack([za, zb, gb, ga])) / np.maximum(high - low, 0.1)[:, None], 0, 1)
+            across = np.column_stack([before, before + long, before + long, before]) / whole[:, None]
+            bare = picture < 0
+            place[bare] = np.stack([across, down], axis=2)[bare]
             wall_points.append(quads.reshape(-1, 3))
             wall_pictures.append(picture)
             wall_places.append(place)
-    return roof_points, wall_points, wall_pictures, wall_places, spire_points
+            wall_sizes.append(size)
+    return roof_points, wall_points, wall_pictures, wall_places, spire_points, wall_sizes
 
 
 def shaded(triangles, colour):
@@ -313,18 +337,33 @@ def jpeg(image):
         return memory.read()
 
 
-def wall_sheet(pictures, places, colours, coarse):
+def drawn_wall(n, colours, sizes):
+    """What tells one drawn wall from another: its colour, and its length and height to half a metre."""
+    return ("drawn", tuple(colours[n]), round(sizes[n, 0] * 2) / 2, round(sizes[n, 1] * 2) / 2)
+
+
+def wall_sheet(pictures, places, colours, sizes, coarse):
     """
     The pictures a square's walls need, gathered on one sheet, and each wall
-    corner's place on it. A wall without a picture gets a small patch of its
-    house's colour.
+    corner's place on it. A wall without a photo gets a drawn picture, rows
+    of windows on its house's colour (scripts/walls.py), or with --plain-walls
+    a small patch of that colour.
     """
     shrink = coarse     # times smaller than made
     items = {}
     for g in np.unique(pictures[pictures >= 0]):
         items[("picture", int(g))] = FACADES["pictures"][g][:, ::shrink, ::shrink]
-    for colour in {tuple(c) for c in colours[pictures < 0]}:
-        items[("colour", colour)] = np.array(colour, np.uint8)[:, None, None].repeat(4, 1).repeat(4, 2)
+    for n in np.nonzero(pictures < 0)[0]:
+        if not DRAWN_WALLS:
+            items[("colour", tuple(colours[n]))] = np.array(colours[n], np.uint8)[:, None, None].repeat(4, 1).repeat(4, 2)
+        elif drawn_wall(n, colours, sizes) not in items:
+            _, colour, length, height = drawn_wall(n, colours, sizes)
+            image = drawn(max(length, 0.5), max(height, 0.5), colour)
+            # Made smaller by evening out, not by leaving out: a window is only a few pixels.
+            tall, wide = max(1, image.shape[1] // shrink), max(1, image.shape[2] // shrink)
+            if shrink > 1 and image.shape[1] >= shrink and image.shape[2] >= shrink:
+                image = image[:, :tall * shrink, :wide * shrink].reshape(3, tall, shrink, wide, shrink).mean(axis=(2, 4)).astype(np.uint8)
+            items[drawn_wall(n, colours, sizes)] = image
     spot, x, y, row = {}, 0, 0, 0
     for key, image in items.items():
         tall, wide = image.shape[1:]
@@ -339,11 +378,12 @@ def wall_sheet(pictures, places, colours, coarse):
         sheet[:, y:y + tall, x:x + wide] = image
     uv = np.zeros((len(pictures), 4, 2), np.float32)
     for n, g in enumerate(pictures):
-        x, y, wide, tall = spot[("picture", int(g))] if g >= 0 else spot[("colour", tuple(colours[n]))]
-        inside = places[n] if g >= 0 else 0.5
+        whole = g >= 0 or DRAWN_WALLS
+        x, y, wide, tall = spot[("picture", int(g)) if g >= 0 else drawn_wall(n, colours, sizes) if DRAWN_WALLS
+                                else ("colour", tuple(colours[n]))]
         # Half a pixel in from the picture's edge, so its neighbour on the sheet does not show.
-        uv[n, :, 0] = (x + 0.5 + inside[..., 0] * (wide - 1)) / SHEET if g >= 0 else (x + 2) / SHEET
-        uv[n, :, 1] = (y + 0.5 + inside[..., 1] * (tall - 1)) / height if g >= 0 else (y + 2) / height
+        uv[n, :, 0] = (x + 0.5 + places[n][..., 0] * (wide - 1)) / SHEET if whole else (x + 2) / SHEET
+        uv[n, :, 1] = (y + 0.5 + places[n][..., 1] * (tall - 1)) / height if whole else (y + 2) / height
     return jpeg(sheet), uv.reshape(-1, 2)
 
 
@@ -529,7 +569,7 @@ def square(level, west, south, children=None):
                               corner, corner + width + 1, corner + width]).ravel()]
     count = len(points[0])
 
-    wall_points, wall_pictures, wall_places, wall_colours = [], [], [], []
+    wall_points, wall_pictures, wall_places, wall_colours, wall_sizes = [], [], [], [], []
     spire_points, spire_colours = [], []
     moved = []     # where roofs' corners start, and how far from them the photo shows them
     box = shapely.box(west, south, east, north)
@@ -537,7 +577,7 @@ def square(level, west, south, children=None):
         # A house belongs to the square its inner point is in, whole.
         if not (west <= POINTS[i, 0] < east and south <= POINTS[i, 1] < north):
             continue
-        roofs, walls, pictures, places, steep = building(i, step)
+        roofs, walls, pictures, places, steep, sizes = building(i, step)
         for triangles, of_wall in steep:
             spire_points.append(triangles)
             # A wall on a roof has the colour of the house's walls where a photo has shown it.
@@ -554,6 +594,7 @@ def square(level, west, south, children=None):
         wall_points += walls
         wall_pictures += pictures
         wall_places += places
+        wall_sizes += sizes
         wall_colours += [np.tile(COLOUR_OF.get(i, WALL_COLOUR), (len(q), 1)) for q in pictures]
 
     of_ground = len(points[0])
@@ -581,7 +622,7 @@ def square(level, west, south, children=None):
     if wall_points:
         walls = np.vstack(wall_points)
         wall_image, wall_uv = wall_sheet(np.concatenate(wall_pictures), np.concatenate(wall_places),
-                                         np.concatenate(wall_colours), WALL_SHRINK[min(DEPTH - 1 - level, len(WALL_SHRINK) - 1)])
+                                         np.concatenate(wall_colours), np.concatenate(wall_sizes), WALL_SHRINK[min(DEPTH - 1 - level, len(WALL_SHRINK) - 1)])
         walls = local(walls[:, 0], walls[:, 1], walls[:, 2])
         quad = np.arange(0, len(walls), 4)[:, None]
         wall_index = (quad + np.array([0, 1, 2, 0, 2, 3])[None, :]).ravel()
@@ -641,7 +682,7 @@ def entry(tile):
 
 def main():
     global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
-    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES, ROOF_COLOURS, LEAN
+    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES, ROOF_COLOURS, LEAN, DRAWN_WALLS
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
     p.add_argument("--bbox", help="west,south,east,north in WGS84: build only this part of the area")
@@ -649,9 +690,12 @@ def main():
                    help="how many levels of detail to build, from the coarsest: 5 is quick, 6 is sharpest")
     p.add_argument("--no-facades", action="store_true",
                    help="plain walls, also where scripts/facades.py has made pictures")
+    p.add_argument("--plain-walls", action="store_true",
+                   help="one colour on walls without a photo, in place of drawn windows (scripts/walls.py)")
     p.add_argument("--drawn-facades", action="store_true",
                    help="use the facades drawn by scripts/facade_read.py (a trial) in place of the photos")
     args = p.parse_args()
+    DRAWN_WALLS = not args.plain_walls
     DEPTH = args.levels
 
     folder = SOURCE / args.area
