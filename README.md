@@ -185,6 +185,17 @@ docker run -d --name open-skyline-web -p 127.0.0.1:8765:80 -v "$PWD":/srv:ro -v 
 
 Another area: `--area name --bbox west,south,east,north` (WGS84) for the fetch, the same `--area` for `heights.py`, and `?area=name` in the viewer's address. Add `--only buildings laser ground` to skip the 5.8 GB orthophoto; the viewer then shows the blocks on shaded ground.
 
+### A finer aerial photo from a municipality
+
+Lantmäteriet's free orthophoto has pixels of 0.16 m. Some municipalities publish a finer one of their own as open data, as a map service (WMS). `scripts/fetch_wms.py` fetches such a photo for the area and puts it where the other steps read the photo; Lantmäteriet's is moved aside to `data/<area>/ortho-before`. Run it after `fetch_sweden.py` and before the rest:
+
+```sh
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo -w /repo open-skyline python scripts/fetch_wms.py --area goteborg \
+    --url https://opengeodata.goteborg.se/services/ortofoto/wms/v1 --layer orto_2025 --licence CC0-1.0 --by "Göteborgs Stad"
+```
+
+Central Göteborg at 0.1 m: 64 pieces, 157 MB, in about an hour, one request at a time. The model names the photo's maker in its notice. The photo covers the area's box only, where Lantmäteriet's files reach further: houses outside the box get no roof colour. `mesh.py --levels 6` builds one more level, with the photo at 0.2 m a pixel where the default stops at 0.5 m, at about three times the size.
+
 ## Adding a country
 
 A country needs a fetch script that delivers three things to `data/<area>/`: building footprints, lidar tiles and a terrain model. `scripts/fetch_sweden.py` is the template. `scripts/heights.py` still reads Swedish field names and lidar classes, and has to be generalised for the second country.

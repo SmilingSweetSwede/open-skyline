@@ -115,6 +115,12 @@ def main():
     args = p.parse_args()
 
     files = sorted((SOURCE / args.area / "ortho").glob("*.tif"))
+    attribution = ATTRIBUTION
+    other = SOURCE / args.area / "ortho" / "source.json"
+    if other.exists():
+        # The photo is somebody else's (scripts/fetch_wms.py): they are named for it.
+        source = json.loads(other.read_text())
+        attribution = f"Ortofoto: {source['by']}, processed, {source['licence']}"
     if not files:
         sys.exit(f"No orthophotos in data/{args.area}/ortho: run scripts/fetch_sweden.py first.")
 
@@ -155,7 +161,7 @@ def main():
         "minzoom": MINZOOM,
         "maxzoom": args.maxzoom,
         "bounds": [round(v, 6) for v in (lon0, lat0, lon1, lat1)],
-        "attribution": ATTRIBUTION,
+        "attribution": attribution,
     }, indent=2, ensure_ascii=False) + "\n")
 
     written = sum(1 for s in sizes if s)

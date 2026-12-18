@@ -1,10 +1,16 @@
 [
-  {"name": "cathedral",  "view": "20,-25,330",   "at": "7,-42"},
-  {"name": "quarter",    "view": "300,-18,170",  "at": "120,-60"},
-  {"name": "stone-town", "view": "40,-25,260",   "at": "-368,-8"},
-  {"name": "street",     "view": "60,-12,120",     "at": "120,-60"},
-  {"name": "square",     "view": "0,-30,300",    "at": "420,-250"},
-  {"name": "river",      "view": "150,-22,220",  "at": "250,-150"},
-  {"name": "houses",     "view": "-40,-30,350",  "at": "-750,450"},
-  {"name": "overview",   "view": "-30,-35,1200", "at": "0,0"}
+  {"area": "uppsala", "name": "cathedral", "view": "20,-25,330", "at": "7,-42"},
+  {"area": "uppsala", "name": "quarter", "view": "300,-18,170", "at": "120,-60"},
+  {"area": "uppsala", "name": "stone-town", "view": "40,-25,260", "at": "-368,-8"},
+  {"area": "uppsala", "name": "street", "view": "60,-12,120", "at": "120,-60"},
+  {"area": "uppsala", "name": "square", "view": "0,-30,300", "at": "420,-250"},
+  {"area": "uppsala", "name": "river", "view": "150,-22,220", "at": "250,-150"},
+  {"area": "uppsala", "name": "houses", "view": "-40,-30,350", "at": "-750,450"},
+  {"area": "uppsala", "name": "overview", "view": "-30,-35,1200", "at": "0,0"},
+  {"area": "goteborg", "name": "overview", "view": "-30,-35,1200", "at": "0,0"},
+  {"area": "goteborg", "name": "centre", "view": "30,-28,300", "at": "0,0"},
+  {"area": "goteborg", "name": "canal", "view": "200,-22,250", "at": "-300,200"},
+  {"area": "goteborg", "name": "blocks", "view": "120,-25,220", "at": "350,-250"},
+  {"area": "goteborg", "name": "roofs", "view": "20,-40,70", "at": "0,0"},
+  {"area": "goteborg", "name": "quay", "view": "200,-35,80", "at": "-300,200"}
 ]

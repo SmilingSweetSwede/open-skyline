@@ -109,3 +109,19 @@ let it) are closed to one crown and lowered towards its edge
 The Panoramax catalogue has no photo at all in central Göteborg (0 in the
 area built; 634 in the whole town, the 360° ones in Partille). Facades from
 street photos cannot be checked on a second town until somebody rides there.
+
+## Round 7: the municipality's own aerial photo, in Göteborg (kept)
+
+Göteborg publishes an orthophoto of 0.1 m as open data (CC0), by WMS.
+`scripts/fetch_wms.py` fetches it into the folder the chain reads; no other
+step is changed. Six views before and after:
+
+- Ground and roofs are sharper and lighter: road markings, cars and roof
+  details that were smudges can be told apart.
+- It is no true orthophoto either: houses lean in it as in Lantmäteriet's
+  (typically 0.15 m per metre of height, against 0.13), and `lean.py`
+  measures it as before.
+- With `--levels 6` the ground close by is sharper still; 333 MB against 129.
+- Taken in early spring with a low sun: long shadows, and bare trees that
+  the photo paints grey. Lantmäteriet's photo of Göteborg is bare too.
+- Not looked for elsewhere: Uppsala publishes no such photo openly.
