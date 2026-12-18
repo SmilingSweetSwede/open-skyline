@@ -48,7 +48,9 @@ the distance to the wall, the corners the place along it.
 
 A wall is shown from one photo as far as possible, since every change of
 photo along a wall is a seam. Where the model's wall reaches above the real
-eaves the photo shows sky, and the picture is cut there. Trees, cars and
+eaves the photo shows sky, and the picture is cut there. The same at a
+corner that stands free: a picture that runs a little past the house shows
+a strip of sky at its end, which is cut away. Trees, cars and
 people still end up on the walls.
 
 This script only makes the pictures: one per wall, with the wall's place
@@ -493,15 +495,42 @@ def not_wall(patch):
     return float((open_sky | leaves).mean())
 
 
+BESIDE_ROWS = (0.1, 0.6)    # the part of a picture's height, from the top, where sky beside the house is looked for
+BESIDE_SHARE = 0.6          # share of those rows that must be open sky for a column to be beside the house
+BESIDE_MOST = (3.0, 0.15)   # metres, and share of the picture's width, that may be cut from one end
+
+
+def sky_beside(patch):
+    """
+    How many columns at the left and right end of a wall's picture
+    (colours, rows, columns) show sky beside the house and not the wall.
+    A photo's place is a little off, and at a corner that stands free the
+    picture then runs past the house. Below the eaves a wall has no sky in
+    it, so sky that reaches in from the picture's edge, row after row, is
+    beside the house. A wall as pale as cloud looks the same all the way
+    across, and nothing is cut from it.
+    """
+    tall, wide = patch.shape[1:]
+    most = min(int(BESIDE_MOST[0] * PIXELS), int(BESIDE_MOST[1] * wide))
+    band = is_sky(patch[:, int(tall * BESIDE_ROWS[0]):int(tall * BESIDE_ROWS[1])])
+    found = []
+    for rows in (band, band[:, ::-1]):
+        beside = (rows & (np.cumsum(~rows, axis=1) < 2)).mean(axis=0) > BESIDE_SHARE
+        count = wide if beside.all() else int(beside.argmin())
+        found.append(count if 2 <= count <= most else 0)
+    return found
+
+
 def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, finer=1):
     """
     One piece of wall cut out of a 360° photo (colours, rows, columns), as
     it is seen from outside: from its start on the left to its end on the
     right, top row first. The model's wall often reaches above the real
     eaves, and the photo shows sky there: the picture starts at the first
-    row that is mostly house. Returns how much of it is not wall, the
-    picture, and the heights it runs between; nothing where it shows mostly
-    sky throughout.
+    row that is mostly house. Sky beside the house at either end is cut
+    away too, and the rest fills the wall. Returns how much of it is not
+    wall, the picture, and the heights it runs between; nothing where it
+    shows mostly sky throughout.
     """
     patch = straighten(image.transpose(1, 2, 0), camera, eye, azimuth, turn, start, end, top, bottom, PIXELS * finer).transpose(2, 0, 1)
     if finer > 1:
@@ -517,6 +546,8 @@ def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, fin
     if cut:
         patch = patch[:, cut:]
         top -= cut / tall * (top - bottom)
+    left, right = sky_beside(patch)
+    patch = patch[:, :, left:patch.shape[2] - right]
     return not_wall(patch), patch, top, bottom
 
 
