@@ -83,6 +83,11 @@ OUT = REPO / "out"
 
 CELL = 1.0           # metres per cell of the surface model
 NOISE = (7, 18)      # low and high noise
+WATER, BRIDGE = 9, 17  # the classes of water and of bridge decks
+BRIDGE_EDGE = 3      # cells round a bridge's deck that go with it: railings, lamp posts, cables
+WATER_BLOCK = 64     # cells: the side of the blocks the water's level is found in
+WATER_FEWEST = 20    # cells with water in a block for it to have a level
+WATER_ABOVE = 0.5    # metres above the water's level that the ground model may lie and still be water
 FILL_ROUNDS = 3      # how many cells a gap may be closed from its neighbours
 FINE = 0.5           # metres per cell once walls are straightened: the width of a wall's drop
 MIN_ROOF = 2.0       # metres above ground: lower than this inside a footprint is not its roof
@@ -136,6 +141,48 @@ def highest_per_cell(tiles, drop=NOISE, last_only=False):
         flat[:] = np.fmax(flat, tile)
         print(f"  {laz.name}: {len(z)} points", flush=True)
     return surface, from_origin(west, north, CELL, CELL)
+
+
+def put_down(tiles, transform, ground):
+    """
+    The cells where nothing is drawn standing: bridges, and whatever stands
+    in water. As heights a bridge becomes a curtain from its deck down to the
+    river, and a ship, a crane on a quay's edge or a mast a clump of spikes,
+    with the photo smeared down them. The laser points say which cells these
+    are: bridge decks have a class of their own, and so has water, which
+    gives the water's level. Where the ground model lies at that level, the
+    ground is water and what stands there is not a tree.
+    """
+    high, wide = ground.shape
+    west, north = transform.c, transform.f
+    bridge = np.zeros(ground.shape, np.float32)
+    water = np.full(ground.shape, np.nan, np.float32)
+    for laz in tiles:
+        las = laspy.read(laz)
+        kind = np.asarray(las.classification)
+        for wanted in (BRIDGE, WATER):
+            chosen = kind == wanted
+            col = np.clip(((np.asarray(las.x)[chosen] - west) / CELL).astype(np.int64), 0, wide - 1)
+            row = np.clip(((north - np.asarray(las.y)[chosen]) / CELL).astype(np.int64), 0, high - 1)
+            if wanted == BRIDGE:
+                bridge[row, col] = 1
+            else:
+                tile = np.full(ground.size, np.nan, np.float32)
+                tile[row * wide + col] = np.asarray(las.z)[chosen]
+                np.fmin(water.ravel(), tile, out=water.ravel())
+    for _ in range(BRIDGE_EDGE):
+        bridge = spread(bridge, np.fmax)
+    # The water's level block by block, and in the blocks next to those: a ship hides the water under it.
+    rows, cols = -(-high // WATER_BLOCK), -(-wide // WATER_BLOCK)
+    padded = np.full((rows * WATER_BLOCK, cols * WATER_BLOCK), np.nan, np.float32)
+    padded[:high, :wide] = water
+    blocks = padded.reshape(rows, WATER_BLOCK, cols, WATER_BLOCK).transpose(0, 2, 1, 3).reshape(rows, cols, -1)
+    enough = np.isfinite(blocks).sum(axis=2) >= WATER_FEWEST
+    with np.errstate(all="ignore"):
+        level = np.where(enough, np.nanmedian(blocks, axis=2), np.nan).astype(np.float32)
+    level = np.where(np.isnan(level), highest_around(level), level)
+    level = level.repeat(WATER_BLOCK, axis=0).repeat(WATER_BLOCK, axis=1)[:high, :wide]
+    return (bridge > 0) | (ground <= level + WATER_ABOVE)
 
 
 def highest_around(values):
@@ -212,11 +259,11 @@ def read_footprints(buildings, crs):
     return footprints, [f["properties"] for f in features]
 
 
-def roofs_and_rest(surface, transform, ground, footprints):
+def roofs_and_rest(surface, transform, ground, footprints, down=None):
     """
     The surface split in two along the footprints: the roofs, reaching a
     little past every footprint's edge and NaN elsewhere, and everything
-    else, with ground model where the houses stand.
+    else, with ground model where the houses stand and in the cells of down.
     """
     # Roofs: what the laser measured on cells whose middle is inside a
     # footprint. Cells there that saw the ground, through a gap or because the
@@ -233,6 +280,8 @@ def roofs_and_rest(surface, transform, ground, footprints):
     near = rasterize(list(shapely.buffer(footprints, EDGE)), out_shape=surface.shape,
                      transform=transform, all_touched=True, dtype="uint8").astype(bool)
     rest = clear_clutter(np.where(near | np.isnan(surface), ground, surface), ground)
+    if down is not None:
+        rest = np.where(down & np.isfinite(ground), ground, rest)   # bridges and what stands in water: see put_down
     return roof, rest
 
 

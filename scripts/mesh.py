@@ -102,7 +102,7 @@ from roofdetails import wall_inside
 from roofshapes import Outline, creases, height, raised
 from roofspires import EDGE as SPIRE_EDGE, distance as spire_distance
 from walls import drawn
-from surface import CELL, close_gaps, ground_under, highest_per_cell, read_footprints, roofs_and_rest
+from surface import CELL, close_gaps, ground_under, highest_per_cell, put_down, read_footprints, roofs_and_rest
 
 REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "data"
@@ -716,8 +716,9 @@ def main():
     FOOTPRINTS, properties = read_footprints(buildings, CRS)
     HEIGHTS = [float(q["height"]) for q in properties]
     ROOF_COLOURS = [tuple(int(str(q.get("roof") or "#5a5f66")[k:k + 2], 16) for k in (1, 3, 5)) for q in properties]
-    ROOF, REST = roofs_and_rest(surface, TRANSFORM, GROUND, FOOTPRINTS)
-    WHOLE = np.where(np.isnan(surface), GROUND, surface)
+    down = put_down(tiles, TRANSFORM, GROUND)
+    ROOF, REST = roofs_and_rest(surface, TRANSFORM, GROUND, FOOTPRINTS, down)
+    WHOLE = np.where(np.isnan(surface) | (down & np.isfinite(GROUND)), GROUND, surface)
     POINTS = shapely.get_coordinates(shapely.point_on_surface(FOOTPRINTS))
     TREE = shapely.STRtree(FOOTPRINTS)
 

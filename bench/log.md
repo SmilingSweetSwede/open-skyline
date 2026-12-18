@@ -80,3 +80,14 @@ Wrong, and not seen in Uppsala:
 - A bridge over the river and something at the quay (a ship or cranes)
   stand as curtains: the surface is drawn from their top straight down to
   the water. Uppsala has no high bridge.
+
+## Round 5: bridges and what stands in water are put down (kept)
+
+Found in Göteborg. A bridge's deck (laser class 17) and whatever stands
+where the ground model lies at the water's level (class 9 gives the level)
+are drawn on the ground, not as heights (`surface.put_down`). The curtain
+across the river and the spikes of a ship at the quay are gone. Uppsala's
+river and square views are as before: the trees along the river stand.
+
+- A bridge is now flat on the water, with the photo of its deck. A deck
+  that stands free on its own is not built.
