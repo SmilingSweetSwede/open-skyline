@@ -236,3 +236,13 @@ own reference: points standing 2.5 m or more above its ground lie no closer
 to the footprints' walls than chance (5 % within 0.5 m). Moved and turned to
 fit them best, 9 %. From phone photos the clouds are too loose to tell where
 a wall stands; to be tried on 360° rides.
+
+## Round 15: where the walls stand, by Mapillary's point clouds (a check only)
+
+`scripts/wallcheck.py`. Göteborg: 7 rides of 360° photos, 7 clouds, 5 of
+them placed (23-53 % of their raised points on walls after moving them up
+to 6.5 m: the clouds' own GPS is metres off). 159 walls measured: the
+facade stands 0.66 m from its footprint (median), 2.3 m for one in ten.
+Signed, -0.2 m: 60 walls stand more than half a metre inside their
+footprint, 31 outside. Footprints drawn along the eaves would do that.
+Nothing in the model is changed by it yet.
