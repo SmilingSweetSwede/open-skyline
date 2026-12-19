@@ -5,6 +5,7 @@ wall's picture, on pictures made up for the purpose.
 
   docker run --rm -v "$PWD":/repo open-skyline python scripts/test_facades.py
 """
+import cv2
 import numpy as np
 
 import facades
@@ -69,6 +70,56 @@ painted = facades.without_sky(gabled)
 left = facades.blue_sky(painted)
 ok = not left[:10, :20].any() and left.sum() == facades.blue_sky(wall(BRICK)).sum()
 print(("ok   " if ok else "FAIL ") + "sky in a corner is painted over, the windows keep their blue")
+results.append(ok)
+upright = facades.off_plumb(wall(BRICK))
+turned = cv2.warpAffine(wall(BRICK).transpose(1, 2, 0), cv2.getRotationMatrix2D((WIDE / 2, TALL / 2), 12, 1), (WIDE, TALL)).transpose(2, 0, 1)
+leaning = facades.off_plumb(turned)
+ok = upright is not None and upright < 1 and leaning is not None and 10 < leaning < 14 and facades.off_plumb(np.full((3, TALL, WIDE), 150, np.uint8)) is None
+print(("ok   " if ok else "FAIL ") + f"windows stand plumb in a wall's picture ({upright}°), lean in one turned 12° ({leaning}°), and a bare wall cannot tell")
+results.append(ok)
+# An ordinary photo: a camera held level, looking north, with a lens that sees 45° to each side.
+north = {"kind": "perspective", "focal": 0.5, "bend": [0.0, 0.0], "azimuth": 0.0,
+         "held": cv2.Rodrigues(np.array([[1.0, 0, 0], [0, 0, -1], [0, 1, 0]]))[0].ravel().tolist()}
+u, v, inside = facades.in_frame(north, 0.0, np.array([0.0, 30.0, -30.0, 0.0, 60.0, 180.0]), np.array([0.0, 0.0, 0.0, 20.0, 0.0, 0.0]), 300, 400)
+ok = (abs(u[0] - 200) <= 1 and abs(v[0] - 150) <= 1 and abs(u[1] - (200 + 200 * np.tan(np.radians(30)))) <= 1 and u[2] < 200
+      and v[3] < 150 and inside[:4].all() and not inside[4] and not inside[5])
+print(("ok   " if ok else "FAIL ") + "an ordinary photo shows what is ahead of it, right of it to the right, and nothing behind")
+results.append(ok)
+u, v, inside = facades.in_frame(north, 20.0, np.array([20.0]), np.array([0.0]), 300, 400)
+ok = abs(u[0] - 200) <= 1 and inside[0]
+print(("ok   " if ok else "FAIL ") + "turned 20° it looks 20° further round")
+results.append(ok)
+over = dict(north, held=cv2.Rodrigues(np.array([[-1.0, 0, 0], [0, 0, 1], [0, 1, 0]]))[0].ravel().tolist())
+u, v, inside = facades.in_frame(over, 0.0, np.array([20.0, 0.0]), np.array([0.0, 20.0]), 300, 400)
+ok = u[0] > 200 and v[1] < 150 and inside.all()
+print(("ok   " if ok else "FAIL ") + "a camera held upside down has its picture turned upright")
+results.append(ok)
+image = np.zeros((300, 400, 3), np.uint8)
+image[:, 200:] = 200
+cut, shown = facades.straighten(image, np.array([0.0, 0.0]), 2.0, 0.0, 0.0, np.array([-5.0, 10.0]), np.array([5.0, 10.0]), 6.0, 0.0, 10, north, True)
+ok = shown.all() and cut[:, :45].max() == 0 and cut[:, 55:].min() == 200
+far, shown = facades.straighten(image, np.array([0.0, 0.0]), 2.0, 0.0, 0.0, np.array([-5.0, 10.0]), np.array([25.0, 10.0]), 6.0, 0.0, 10, north, True)
+ok = ok and shown[:, :100].all() and not shown[:, -50:].any()
+print(("ok   " if ok else "FAIL ") + "a wall in front of it is cut out left to right, and what is outside the frame is known")
+results.append(ok)
+# A vector tile with one feature: a square with corners at a quarter and three quarters of the picture.
+def packed(values):
+    out = bytearray()
+    for value in values:
+        while value > 127:
+            out.append(value & 127 | 128)
+            value >>= 7
+        out.append(value)
+    return bytes(out)
+
+
+zigzag = lambda value: (value << 1) ^ (value >> 31)
+steps = packed([9, zigzag(1024), zigzag(1024), 26, zigzag(2048), 0, 0, zigzag(2048), zigzag(-2048), 0, 15])
+feature = b"\x18\x03" + b"\x22" + packed([len(steps)]) + steps
+layer = b"\x0a\x01a" + b"\x12" + packed([len(feature)]) + feature + b"\x28" + packed([4096])
+found = facades.outlines(b"\x1a" + packed([len(layer)]) + layer)
+ok = len(found) == 1 and len(found[0]) == 1 and np.allclose(found[0][0], [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]])
+print(("ok   " if ok else "FAIL ") + "the outline of a thing found in a photo is read from its vector tile")
 results.append(ok)
 print(f"{sum(results)} of {len(results)} ok")
 raise SystemExit(0 if all(results) else 1)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Put street-level photos on the walls: facades from Panoramax.
+Put street-level photos on the walls: facades from Panoramax and Mapillary.
 
 scripts/mesh.py knows where every wall stands and how high it is, but not
 what it looks like: nothing from the air sees a wall. Panoramax is an open
@@ -52,10 +52,25 @@ eaves the photo shows sky, and the picture is cut there. The same at a
 corner that stands free: a picture that runs a little past the house shows
 a strip of sky at its end, which is cut away. A picture with blue sky far
 down into it shows something else than the wall, a street or the house
-behind, and is not used. What little sky is left, between gables and
+behind, and is not used. Neither is one whose upright lines lean: what is
+plumb on a wall is plumb in its picture wherever the camera stood, so
+leaning corners and window sides mean the photo is turned wrong. What little sky is left, between gables and
 beside dormers, is painted over in the wall's colour. Nor are pictures of walls lower than a storey and
 a half, which from the street are mostly fence and hedge. Trees, cars and
 people still end up on the walls.
+
+Mapillary is a second archive, used where there is a key to its catalogue
+(a free account's token, in ~/.mapillary_token or the file
+MAPILLARY_TOKEN_FILE names). It has far more photos, most of them ordinary
+ones from phones and dashboard cameras, and it has worked out from the
+photos themselves where each was taken, which way the camera was held and
+what its lens does (OpenSfM). An ordinary photo is read by those numbers
+(in_frame) and is not fitted by its skyline, since it has none all the way
+round. It sees some 25° upwards, so only a piece of wall that is wholly
+inside its frame gets its picture from it, and a 360° photo is tried
+first. Mapillary also says what each photo shows, thing by thing: where
+that reading has no house on a wall, the wall gets no picture, so that
+roads, cars and the dashboard in front of the camera stay off the walls.
 
 This script only makes the pictures: one per wall, with the wall's place
 and the heights its picture runs between. scripts/mesh.py, run afterwards,
@@ -69,7 +84,7 @@ its walls. To keep a model free of it, build it without the facades file.
 Input:  out/<area>/buildings.geojson from scripts/heights.py,
         out/<area>/surface.tif from scripts/surface.py (for the skyline) and
         data/<area>/ground/*.tif. Photos are fetched from the Panoramax
-        catalogue and kept in data/<area>/panoramax/.
+        and Mapillary catalogues and kept in data/<area>/panoramax/.
 Output: out/<area>/facades.npz (not in git): for each wall its building, its
         two ends, the heights its picture runs between, and the picture
 
@@ -82,6 +97,7 @@ Usage, from the repository root:
       python scripts/facades.py --area uppsala --bbox 17.630,59.856,17.640,59.860
 """
 import argparse
+import base64
 import json
 import os
 import math
@@ -91,6 +107,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import cv2
 import laspy
 import numpy as np
 import rasterio
@@ -112,6 +129,12 @@ PANORAMAX_MOST = 1000   # photos the catalogue gives for one box, at most
 MAPILLARY = "https://graph.mapillary.com/images"
 MAPILLARY_BOX = 0.004    # degrees: the side of the boxes the catalogue is asked for
 MAPILLARY_MOST = 2000   # photos the catalogue gives for one box, at most
+MAPILLARY_THINGS = "https://graph.mapillary.com/{}/detections"
+MAPILLARY_HOUSE = "construction--structure--building"
+HOUSES_PIXELS = 1024  # across the picture of where a photo shows house
+LENSES = ("perspective", "fisheye")   # the ordinary cameras whose pictures can be read
+FRAMED = 0.97         # share of a piece of wall that must be inside an ordinary photo's frame
+ROUND_FIRST = 0.15    # how much better placed an ordinary photo must be to be tried before a 360° one
 AGENT = "open-skyline (https://github.com/smilingsweetswede/open-skyline)"
 LICENCES = ("CC-BY-SA-4.0", "CC-BY-4.0")
 
@@ -191,12 +214,15 @@ def mapillary_token():
 
 def mapillary_photos(bbox, sequence, token):
     """
-    What Mapillary has in the area: 360° photos, with the place and direction
-    Mapillary has worked out for each from the photos themselves (OpenSfM),
-    which is nearer than the phone's. The catalogue gives at most 2000 photos
-    for a box and no more pages: a box that is full is asked for in quarters.
+    What Mapillary has in the area, with the place and direction Mapillary
+    has worked out for each photo from the photos themselves (OpenSfM), which
+    is nearer than the phone's. 360° photos, and ordinary ones where it has
+    worked out the lens and which way the camera was held as well (see
+    in_frame). The catalogue gives at most 2000 photos for a box and no more
+    pages: a box that is full is asked for in quarters.
     """
-    fields = "id,computed_geometry,geometry,computed_compass_angle,compass_angle,captured_at,sequence,creator,thumb_2048_url,thumb_original_url"
+    fields = ("id,computed_geometry,geometry,computed_compass_angle,compass_angle,captured_at,sequence,creator,"
+              "thumb_2048_url,thumb_original_url,is_pano,camera_type,camera_parameters,computed_rotation")
     # Asked for in small boxes: a large one the catalogue refuses.
     across = max(int(np.ceil((bbox[2] - bbox[0]) / MAPILLARY_BOX)), 1)
     up = max(int(np.ceil((bbox[3] - bbox[1]) / MAPILLARY_BOX)), 1)
@@ -204,7 +230,7 @@ def mapillary_photos(bbox, sequence, token):
     photos, boxes = [], [(xs[i], ys[j], xs[i + 1], ys[j + 1]) for i in range(across) for j in range(up)]
     while boxes:
         w, s_, e, n = boxes.pop()
-        query = urllib.parse.urlencode({"fields": fields, "bbox": f"{w},{s_},{e},{n}", "is_pano": "true", "limit": MAPILLARY_MOST})
+        query = urllib.parse.urlencode({"fields": fields, "bbox": f"{w},{s_},{e},{n}", "limit": MAPILLARY_MOST})
         request = urllib.request.Request(f"{MAPILLARY}?{query}", headers={"User-Agent": AGENT, "Authorization": f"OAuth {token}"})
         for attempt in range(4):
             try:
@@ -226,7 +252,16 @@ def mapillary_photos(bbox, sequence, token):
                 continue
             if sequence and item.get("sequence") != sequence:
                 continue
+            lens = None
+            if not item.get("is_pano"):
+                # An ordinary photo is of use only with its lens and the way it was held worked out.
+                numbers, held = item.get("camera_parameters") or [], item.get("computed_rotation")
+                if item.get("camera_type") not in LENSES or len(numbers) < 3 or not held or item.get("computed_compass_angle") is None:
+                    continue
+                lens = {"kind": item["camera_type"], "focal": float(numbers[0]), "bend": [float(numbers[1]), float(numbers[2])],
+                        "held": [float(v) for v in held], "azimuth": float(azimuth)}
             photos.append({
+                "lens": lens,
                 "id": f"m{item['id']}", "lon": place[0], "lat": place[1], "azimuth": float(azimuth),
                 "url": item["thumb_2048_url"], "sharp": item.get("thumb_original_url") or item["thumb_2048_url"],
                 "licence": "CC-BY-SA-4.0", "by": (item.get("creator") or {}).get("username") or "unknown",
@@ -236,13 +271,116 @@ def mapillary_photos(bbox, sequence, token):
     return list({q["id"]: q for q in photos}.values())
 
 
+def numbers(data):
+    """The whole numbers packed one after another in a run of bytes, seven bits to a byte (protobuf varints)."""
+    found, value, shift = [], 0, 0
+    for byte in data:
+        value |= (byte & 127) << shift
+        if byte & 128:
+            shift += 7
+        else:
+            found.append(value)
+            value, shift = 0, 0
+    return found
+
+
+def parts(data):
+    """The numbered parts of a protobuf message: each part's number, and its value or its bytes."""
+    at = 0
+
+    def number():
+        nonlocal at
+        value, shift = 0, 0
+        while True:
+            byte = data[at]
+            at += 1
+            value |= (byte & 127) << shift
+            shift += 7
+            if not byte & 128:
+                return value
+
+    while at < len(data):
+        key = number()
+        if key & 7 == 0:
+            yield key >> 3, number()
+        else:
+            size = number() if key & 7 == 2 else 8 if key & 7 == 1 else 4
+            yield key >> 3, data[at:at + size]
+            at += size
+
+
+def outlines(tile):
+    """
+    The outlines drawn in a vector tile, which is how Mapillary hands out
+    the shape of a thing it has found in a photo: for each feature its
+    rings, as shares of the picture's width and height. A ring inside
+    another is a hole in it.
+    """
+    features = []
+    for part, layer in parts(tile):
+        if part != 3:
+            continue
+        inside = list(parts(layer))
+        extent = next((value for part, value in inside if part == 5), 4096)
+        for part, feature in inside:
+            if part != 2:
+                continue
+            rings, ring, x, y = [], [], 0, 0
+            steps = next((numbers(value) for part, value in parts(feature) if part == 4), [])
+            at = 0
+            while at < len(steps):
+                what, count = steps[at] & 7, steps[at] >> 3
+                at += 1
+                if what == 7:          # close the ring
+                    rings.append(ring)
+                    ring = []
+                    continue
+                for _ in range(count):
+                    x += (steps[at] >> 1) ^ -(steps[at] & 1)
+                    y += (steps[at + 1] >> 1) ^ -(steps[at + 1] & 1)
+                    at += 2
+                    ring.append((x / extent, y / extent))
+            features.append([np.array(ring) for ring in rings if len(ring) > 2])
+    return features
+
+
+def houses_seen(photo, folder, token):
+    """
+    Where in a Mapillary photo there is house, as Mapillary's own reading
+    of the photo has it: a picture of the same shape, coarser, white where
+    a building is. Fetched once and kept. None for a photo that is not
+    Mapillary's, or that Mapillary has found nothing in.
+    """
+    if photo.get("via") != "Mapillary" or not token:
+        return None
+    path = folder / f"{photo['id']}.houses.png"
+    if not path.exists():
+        request = urllib.request.Request(f"{MAPILLARY_THINGS.format(photo['id'][1:])}?fields=value,geometry",
+                                         headers={"User-Agent": AGENT, "Authorization": f"OAuth {token}"})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                things = json.loads(response.read())["data"]
+        except OSError:
+            return None
+        seen = np.zeros((HOUSES_PIXELS * 3 // 4, HOUSES_PIXELS), np.uint8)
+        for thing in things:
+            if thing["value"] == MAPILLARY_HOUSE:
+                for rings in outlines(base64.b64decode(thing["geometry"])):
+                    cv2.fillPoly(seen, [np.round(ring * [seen.shape[1], seen.shape[0]]).astype(np.int32) for ring in rings], 255)
+        # A photo nothing was found in is kept as a picture of one dot: asked for once only.
+        path.write_bytes(cv2.imencode(".png", seen if things else seen[:1, :1])[1].tobytes())
+    seen = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_GRAYSCALE)
+    return seen if seen.size > 1 else None
+
+
 def find_photos(bbox, sequence):
-    """The 360° photos of the area with a direction: Panoramax's, and Mapillary's where there is a key to it."""
+    """The photos of the area with a direction: Panoramax's 360° photos, and Mapillary's where there is a key to it."""
     photos = panoramax_photos(bbox, sequence)
     token = mapillary_token()
     if token:
         more = mapillary_photos(bbox, sequence, token)
-        print(f"{len(photos)} photos from Panoramax, {len(more)} from Mapillary", flush=True)
+        print(f"{len(photos)} photos from Panoramax, {len(more)} from Mapillary "
+              f"({sum(1 for q in more if q['lens'])} of them ordinary photos, not 360°)", flush=True)
         photos += more
     return photos
 
@@ -426,6 +564,7 @@ def ground_heights(tifs, x, y):
     return heights
 
 
+FRAME_WIDEST = 1.6           # tangent of the angle off a lens's axis beyond which nothing is read
 WALL_PIXELS = 20             # per metre, in the picture a wall's photos are fitted by
 WALL_BESIDE = 8.0            # metres past each end of the wall that picture shows: the corners
 WALL_OVER = 8.0              # metres above the wall it shows: the eaves and the roof
@@ -438,10 +577,52 @@ WALL_VIEWS = 3               # photos a wall is fitted by, at most
 WALL_SHORTEST = 6.0          # metres: shorter walls are not fitted on their own
 
 
-def straighten(image, camera, eye, azimuth, turn, start, end, top, bottom, pixels):
+def in_frame(lens, azimuth, bearing, rise, high, across):
     """
-    The wall as seen from straight in front, cut out of a 360° photo (rows,
-    columns, colours): start on the left, top row first.
+    Where an ordinary photo shows a direction: the column and row of the
+    pixel, and whether the direction is inside the frame at all. A 360°
+    picture is a map of directions; an ordinary one is what a lens threw on
+    a flat sensor, and where a direction lands depends on how the camera
+    was held (which way, tilted how far up, rolled how far over) and on the
+    lens: its focal length and how it bends straight lines. Mapillary works
+    all of that out from the photos themselves and publishes it. The
+    direction is a compass bearing and an angle above the horizon, in
+    degrees; azimuth is the direction the photo is taken to look in now,
+    which may have been turned since Mapillary's.
+    """
+    held = cv2.Rodrigues(np.array(lens["held"], float))[0]        # from east, north, up to right, down, ahead
+    around = np.radians(bearing - (azimuth - lens["azimuth"]))
+    up = np.radians(rise)
+    level = np.cos(up)
+    there = np.stack(np.broadcast_arrays(level * np.sin(around), level * np.cos(around), np.sin(up)), axis=-1) @ held.T
+    ahead = np.maximum(there[..., 2], 1e-6)
+    x, y = there[..., 0] / ahead, there[..., 1] / ahead
+    off = np.hypot(x, y)
+    if lens["kind"] == "fisheye":
+        angle = np.arctan(off)
+        bent = (1 + lens["bend"][0] * angle ** 2 + lens["bend"][1] * angle ** 4) * angle / np.maximum(off, 1e-9)
+    else:
+        bent = 1 + lens["bend"][0] * off ** 2 + lens["bend"][1] * off ** 4
+    size = max(high, across) * lens["focal"]
+    x, y = x * bent * size, y * bent * size
+    # Mapillary's numbers are for the picture as the sensor took it, but the picture it hands out
+    # is turned upright: a camera held upside down or on its side has its picture turned back.
+    over, under = held[0, 2], held[1, 2]     # which way is up on the sensor: to the right, and downwards
+    if abs(under) >= abs(over):
+        x, y = (-x, -y) if under > 0 else (x, y)
+    else:
+        x, y = (y, -x) if over > 0 else (-y, x)
+    u, v = x + across / 2, y + high / 2
+    inside = (there[..., 2] > 1e-6) & (off < FRAME_WIDEST) & (u >= 0) & (u < across) & (v >= 0) & (v < high)
+    return np.clip(u, 0, across - 1).astype(int), np.clip(v, 0, high - 1).astype(int), inside
+
+
+def straighten(image, camera, eye, azimuth, turn, start, end, top, bottom, pixels, lens=None, frame=False):
+    """
+    The wall as seen from straight in front, cut out of a photo (rows,
+    columns, colours): start on the left, top row first. With frame, also
+    which of its pixels the photo shows at all: a 360° photo shows them
+    all, an ordinary one (lens) only what was inside its frame.
     """
     length = float(np.hypot(*(end - start)))
     wide, tall = int(length * pixels), int((top - bottom) * pixels)
@@ -453,9 +634,15 @@ def straighten(image, camera, eye, azimuth, turn, start, end, top, bottom, pixel
     rise = np.degrees(np.arctan2(up[:, None] - eye, np.hypot(dx, dy)[None, :]))
     off = (bearing - azimuth + 180) % 360 - 180
     high, across = image.shape[:2]
+    if lens:
+        u, v, inside = in_frame(lens, azimuth, bearing[None, :], rise, high, across)
+        cut = image[v, u]
+        cut[~inside] = 0
+        return (cut, inside) if frame else cut
     u = np.clip(((off / 360 + 0.5) * across).astype(int), 0, across - 1)
     v = np.clip(((0.5 - rise / 180) * high).astype(int), 0, high - 1)
-    return image[v, u[None, :].repeat(tall, axis=0)]
+    cut = image[v, u[None, :].repeat(tall, axis=0)]
+    return (cut, np.ones(cut.shape[:2], bool)) if frame else cut
 
 
 def sky_and_green(view):
@@ -546,9 +733,12 @@ def fit_wall(views, photos, pictures, cameras, camera_z, turn, surface, grid, st
     ends = start - ahead * WALL_BESIDE, end + ahead * WALL_BESIDE
     seen, used = [], []
     for n in views:
-        wider = straighten(pictures(n).transpose(1, 2, 0), cameras[n], camera_z[n], photos[n]["azimuth"], turn,
-                           *ends, top + WALL_OVER, bottom, WALL_PIXELS)
+        wider, shown = straighten(pictures(n).transpose(1, 2, 0), cameras[n], camera_z[n], photos[n]["azimuth"], turn,
+                                  *ends, top + WALL_OVER, bottom, WALL_PIXELS, photos[n].get("lens"), True)
         sky, green = sky_and_green(wider)
+        # Past the edge of an ordinary photo there is neither sky nor house.
+        sky &= shown[0][None, :]
+        green |= ~shown
         off, rise = skyline_seen(sky, green, cameras[n], camera_z[n], photos[n]["azimuth"], turn, *ends, top + WALL_OVER, bottom)
         if len(off) >= WALL_FEWEST:
             seen.append((off, rise)), used.append(n)
@@ -649,18 +839,57 @@ def without_sky(patch):
     return patch
 
 
-def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, finer=1):
+PLUMB_LONG = 1.5            # metres: shorter lines say nothing about which way is up
+PLUMB_NEAR = 25.0           # degrees off plumb within which a line is taken for an upright one
+PLUMB_FEWEST = 4            # upright lines needed to tell
+PLUMB_OFF = 5.0             # degrees their middle one may lean
+
+
+def off_plumb(patch):
     """
-    One piece of wall cut out of a 360° photo (colours, rows, columns), as
+    How far the upright lines of a wall's picture lean, in degrees: corners,
+    window sides, drainpipes. Wherever the camera stood, what is plumb on
+    the wall is plumb in its picture, as long as the photo's own sense of
+    up and down is right. So a picture whose upright lines lean is from a
+    photo that is turned wrong, and nothing else in it is in its place
+    either. None where too few lines are found to tell.
+    """
+    grey = patch.mean(axis=0).astype(np.uint8)
+    long = int(PLUMB_LONG * PIXELS)
+    lines = cv2.HoughLinesP(cv2.Canny(grey, 40, 120), 1, np.pi / 180, threshold=long, minLineLength=long, maxLineGap=2)
+    if lines is None:
+        return None
+    x1, y1, x2, y2 = np.asarray(lines, float).reshape(-1, 4).T
+    lean = (np.degrees(np.arctan2(x2 - x1, y2 - y1)) + 90) % 180 - 90
+    upright = np.abs(lean) < PLUMB_NEAR
+    if upright.sum() < PLUMB_FEWEST:
+        return None
+    lean, length = lean[upright], np.hypot(x2 - x1, y2 - y1)[upright]
+    order = np.argsort(lean)
+    summed = np.cumsum(length[order])
+    return float(abs(lean[order][np.searchsorted(summed, summed[-1] / 2)]))
+
+
+def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, finer=1, lens=None, houses=None):
+    """
+    One piece of wall cut out of a photo (colours, rows, columns), as
     it is seen from outside: from its start on the left to its end on the
     right, top row first. The model's wall often reaches above the real
     eaves, and the photo shows sky there: the picture starts at the first
     row that is mostly house. Sky beside the house at either end is cut
     away too, and the rest fills the wall. Returns how much of it is not
     wall, the picture, and the heights it runs between; nothing where it
-    shows mostly sky throughout, or sky where the wall should be.
+    shows mostly sky throughout, or sky where the wall should be, or
+    upright lines that lean, or where
+    an ordinary photo (lens) does not have the whole piece in its frame.
+    Where the photo comes with a reading of what in it is house (houses),
+    what is not wall is all that is not house: road, cars, the inside of
+    the car the camera sat in.
     """
-    patch = straighten(image.transpose(1, 2, 0), camera, eye, azimuth, turn, start, end, top, bottom, PIXELS * finer).transpose(2, 0, 1)
+    patch, shown = straighten(image.transpose(1, 2, 0), camera, eye, azimuth, turn, start, end, top, bottom, PIXELS * finer, lens, True)
+    if shown.mean() < FRAMED:
+        return None
+    patch = patch.transpose(2, 0, 1)
     if finer > 1:
         tall, wide = patch.shape[1] // finer, patch.shape[2] // finer
         patch = patch[:, :tall * finer, :wide * finer].reshape(3, tall, finer, wide, finer).mean(axis=(2, 4)).astype(np.uint8)
@@ -676,9 +905,13 @@ def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, fin
         top -= cut / tall * (top - bottom)
     left, right = sky_beside(patch)
     patch = patch[:, :, left:patch.shape[2] - right]
-    if sky_through(patch):
+    if sky_through(patch) or (off_plumb(patch) or 0) > PLUMB_OFF:
         return None
-    return not_wall(patch), without_sky(patch), top, bottom
+    other = not_wall(patch)
+    if houses is not None:
+        house = straighten(houses[:, :, None], camera, eye, azimuth, turn, start, end, top, bottom, PIXELS / 2, lens)
+        other = max(other, float((house == 0).mean()))
+    return other, without_sky(patch), top, bottom
 
 
 def fitted_cameras(area, bbox, sequence=None):
@@ -729,6 +962,8 @@ def fitted_cameras(area, bbox, sequence=None):
         grid = src.window_transform(window)
     for ride in sorted({q["ride"] for q in photos}):
         members = sorted((n for n, q in enumerate(photos) if q["ride"] == ride), key=lambda n: photos[n]["time"])
+        if photos[members[0]].get("lens"):
+            continue   # an ordinary photo has no skyline all the way round: it stays where Mapillary worked out it was
         stiff = [n for n in members if photos[n].get("matched")]
         if len(stiff) >= FIT_FEWEST:
             # COLMAP may have split the ride into pieces it could not join: each is stiff on its own.
@@ -781,6 +1016,7 @@ def main():
 
     # The walls, in pieces, each with the photos that see it well, best placed first.
     pieces, edges = [], []
+    ordinary = np.array([bool(q.get("lens")) for q in photos])
     for i in tree.query(area, predicate="intersects"):
         for polygon in polygons(footprints[i]):
             ring = shapely.get_coordinates(orient(polygon.simplify(0.05), 1.0).exterior)
@@ -797,8 +1033,15 @@ def main():
                     to_camera = cameras - middle
                     distance = np.hypot(to_camera[:, 0], to_camera[:, 1])
                     facing = (to_camera @ outward) / np.maximum(distance, 1e-6)
+                    framed = np.nonzero(ordinary & (distance >= NEAR) & (distance <= FAR) & (facing >= FLATTEST))[0]
                     score = np.where((distance >= NEAR) & (distance <= FAR) & (facing >= FLATTEST),
-                                     facing - np.abs(distance - BEST) / FAR, -np.inf)
+                                     facing - np.abs(distance - BEST) / FAR - ROUND_FIRST * ordinary, -np.inf)
+                    # An ordinary photo must have both ends of the piece in its frame, at the camera's own height.
+                    for spot in (start, end):
+                        there = spot - cameras[framed]
+                        bearing = np.degrees(np.arctan2(there[:, 0], there[:, 1])) + turn
+                        score[framed[~np.array([in_frame(photos[c]["lens"], photos[c]["azimuth"], b, 0.0, 3, 4)[2]
+                                                for c, b in zip(framed, bearing)], bool)]] = -np.inf
                     choice = []
                     for best in np.argsort(-score):
                         if not np.isfinite(score[best]) or len(choice) == CHOICES:
@@ -868,7 +1111,8 @@ def main():
     # placed can still look past the house, or have a tree in front, and then
     # the next is tried. A piece no photo shows well gets no picture, and
     # keeps its house's colour.
-    walls, pictures, used, poor = [], [], set(), 0
+    walls, pictures, used, poor, sources = [], [], set(), 0, []
+    token = mapillary_token()
     for n in range(len(pieces)):
         start, end, building, height, _, e, choice = pieces[n]
         shift, turned = moved.get(e, (np.zeros(2), 0.0))
@@ -880,7 +1124,8 @@ def main():
                 continue
             image, full = full_size(number)
             cut = wall_picture(image, cameras[number] + shift, camera_z[number], photos[number]["azimuth"] + turned,
-                               turn, start, end, float(floor[n].max()) + height, float(floor[n].min()), FINER if full else 1)
+                               turn, start, end, float(floor[n].max()) + height, float(floor[n].min()), FINER if full else 1,
+                               photos[number].get("lens"), houses_seen(photos[number], cache, token))
             if cut is not None and (best is None or cut[0] < best[0][0]):
                 best = (cut, number)
             if best is not None and best[0][0] <= NOT_WALL / 2:
@@ -890,6 +1135,7 @@ def main():
             continue
         (_, patch, top, bottom), number = best
         used.add(number)
+        sources.append(number)
         walls.append((building, *start, *end, top, bottom, patch.shape[1], patch.shape[2]))
         pictures.append(patch.astype(np.uint8).ravel())
     print(f"{poor} pieces are left plain: no photo shows enough of the wall itself")
@@ -905,6 +1151,8 @@ def main():
     target = out / "facades.npz"
     np.savez_compressed(target, walls=np.array(walls, float), pixels=np.concatenate(pictures), notice=notice)
     print(f"{len(walls)} walls have a picture, {target.stat().st_size / 1e6:.1f} MB, to out/{args.area}/facades.npz")
+    if ordinary.any():
+        print(f"{sum(1 for n in sources if ordinary[n])} of them from ordinary photos, the rest from 360° photos")
     print(notice)
     print("Run scripts/mesh.py again to paint them on the model.")
 

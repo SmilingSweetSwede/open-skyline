@@ -162,3 +162,31 @@ pictures of the same places:
   photos, which the wall step cannot use yet.
 - Trees in a photo taken before the leaves are out were grey balls: such a
   tree is drawn green, as light as the photo has it.
+
+## Round 10, result: all of Panoramax's photos (kept)
+
+Uppsala with all 4,548 of Panoramax's 360° photos, not the first 994: 2,485
+walls have a picture, where 700 had. Sky at the ends of pictures 6.2 %
+(5.9 %), no picture with sky where the wall should be. The scorecard's
+share of walls with a picture is counted over the area the photos cover,
+which has grown fourfold, and is not comparable with earlier rounds.
+
+## Round 11: Mapillary's ordinary photos, plumb lines, and its reading of the photos (kept)
+
+- Ordinary photos read by Mapillary's lens and attitude for each
+  (`in_frame`). A piece of wall must be wholly inside the frame. The
+  pictures Mapillary hands out are turned upright, its numbers are for the
+  sensor: photos taken upside down came out upside down until that was
+  turned back.
+- `off_plumb`: upright lines in a wall's picture must stand plumb. In a
+  trial round the cathedral, ordinary photos alone, the pictures that
+  leaned 6-24° were all wrong; of 436 pictures from 360° photos, 8 lean.
+- Mapillary's detections (`houses_seen`): the share of a wall's picture
+  that Mapillary does not call building counts as not wall. Roads, cars and
+  dashboards went from the trial's pictures: 46 pictures, 35 after the
+  plumb check, 22 after this, nearly all of them facades.
+- Göteborg, whole area: 217 walls with a picture (191), 89 of them from
+  ordinary photos. Trees there are green now (leaf-off photo).
+- Not done: a picture for the part of a wall an ordinary photo does see,
+  where it does not see all of it. Most pieces fall on that (132 of 154 in
+  the trial).
