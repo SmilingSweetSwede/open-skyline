@@ -130,6 +130,7 @@ SHEET = 2048         # pixels: width of the sheet a square's wall pictures are g
 GROUND_EDGE = 0.6    # metres round a house lying in the photo that are drawn over too: eaves, and the lean is not exact
 TREE_COLOUR = (72, 96, 62)     # a tree where no photo shows it
 TRUNK_COLOUR = (92, 78, 62)
+GREENER = 1.02       # times greener than red and blue the photo is at a tree in leaf
 TRUNK_SHARE = 0.18   # share of a tree's height that is bare trunk under its crown
 BUSH = 4.0           # metres: lower than this a tree has no trunk to see
 OVER = 128.0         # metres: the most a square's photo reaches past it, for houses that do
@@ -387,7 +388,11 @@ def tree_shapes(chosen, picture, west, north, pixel, coarse):
             reach = max(int(radius * 0.6 / pixel), 1)
             patch = picture[:3, max(row - reach, 0):row + reach + 1, max(col - reach, 0):col + reach + 1]
             if patch.size and patch.any():
-                colour = patch.reshape(3, -1).mean(axis=1)
+                seen = patch.reshape(3, -1).mean(axis=1)
+                # A photo taken before the leaves are out shows twigs and the ground through them,
+                # grey: the tree is drawn in leaf, as light or dark as the photo has it.
+                in_leaf = seen[1] > GREENER * max(seen[0], seen[2])
+                colour = seen if in_leaf else np.array(TREE_COLOUR) * np.clip(seen.mean() / np.mean(TREE_COLOUR), 0.75, 1.25)
         # Lit from above and from the sun's side; a crown is darker inside than a wall is.
         normal = unit / np.maximum(np.linalg.norm(unit, axis=1, keepdims=True), 1e-9)
         normal = np.column_stack([normal[:, 0] * c - normal[:, 1] * s_, normal[:, 0] * s_ + normal[:, 1] * c, normal[:, 2]])

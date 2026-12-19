@@ -145,6 +145,8 @@ The pictures are painted straight onto the model's own walls by `scripts/mesh.py
 
 The pictures are made at 12 pixels per metre of wall, cut from the photo at full size where `scripts/match_photos.py` has fetched it, read twice as fine and evened out. The finest level of the model shows them whole, the level above at a third, the rest at a sixth. Central Uppsala: 777 walls with a picture, 38 MB, in half an hour.
 
+Mapillary's 360° photos are used too where there is a key to its catalogue (a free account's token, in `~/.mapillary_token` or the file `MAPILLARY_TOKEN_FILE` names), with the places Mapillary has worked out for them. Central Göteborg has no Panoramax photo and 1,410 of Mapillary's: 191 walls get a picture.
+
 Not every picture is of its wall. A photo placed a few metres wrong looks down the street, past a corner, or over a house lower than the model has it. Such a picture has blue sky from its top edge far down into it, and is not used; a strip of sky at a picture's end, beside the house, is cut away. Walls under 4.5 m get no picture: from the street a shed is mostly its fence and the cars before it. In central Uppsala 700 walls have a picture from a photo, 15 % of the metres of wall there.
 
 ### Walls nobody has photographed

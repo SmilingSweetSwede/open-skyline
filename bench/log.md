@@ -150,3 +150,15 @@ pictures of the same places:
 - A few cones are left where a crown is too dense to let the laser through.
 - Corner colours are stored as amounts of light (`mesh.as_stored`): the
   photo's own numbers came out pale grey.
+
+## Round 10: Mapillary's photos, and all of Panoramax's (Göteborg kept; Uppsala running)
+
+- `facades.find_photos` asked Panoramax once for the whole area and got the
+  1,000 photos the catalogue gives at most: central Uppsala has 4,548 360°
+  photos in 138 rides, and 994 in 32 were used. It now asks box by box.
+- Mapillary's 360° photos are read as well, where there is a token.
+  Göteborg, which had no street photo: 1,410 photos, 7 rides, 191 walls
+  with a picture. Uppsala has none of Mapillary's in 360°, only ordinary
+  photos, which the wall step cannot use yet.
+- Trees in a photo taken before the leaves are out were grey balls: such a
+  tree is drawn green, as light as the photo has it.

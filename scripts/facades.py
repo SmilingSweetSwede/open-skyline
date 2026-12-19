@@ -83,6 +83,7 @@ Usage, from the repository root:
 """
 import argparse
 import json
+import os
 import math
 import sys
 import time
@@ -107,6 +108,10 @@ SOURCE = REPO / "data"
 OUT = REPO / "out"
 
 CATALOGUE = "https://api.panoramax.xyz/api/search"
+PANORAMAX_MOST = 1000   # photos the catalogue gives for one box, at most
+MAPILLARY = "https://graph.mapillary.com/images"
+MAPILLARY_BOX = 0.004    # degrees: the side of the boxes the catalogue is asked for
+MAPILLARY_MOST = 2000   # photos the catalogue gives for one box, at most
 AGENT = "open-skyline (https://github.com/smilingsweetswede/open-skyline)"
 LICENCES = ("CC-BY-SA-4.0", "CC-BY-4.0")
 
@@ -145,11 +150,21 @@ def get(url):
             time.sleep(5 * (attempt + 1))
 
 
-def find_photos(bbox, sequence):
+def panoramax_photos(bbox, sequence):
     """What the Panoramax catalogue has in the area: 360° photos with a direction."""
-    query = urllib.parse.urlencode({"bbox": ",".join(str(v) for v in bbox), "limit": 1000})
-    photos = []
-    for item in json.loads(get(f"{CATALOGUE}?{query}"))["features"]:
+    photos, boxes = [], [tuple(bbox)]
+    items = []
+    while boxes:
+        # The catalogue gives at most PANORAMAX_MOST photos for a box: a box that is full is asked for in quarters.
+        w, s_, e, n = boxes.pop()
+        query = urllib.parse.urlencode({"bbox": f"{w},{s_},{e},{n}", "limit": PANORAMAX_MOST})
+        found = json.loads(get(f"{CATALOGUE}?{query}"))["features"]
+        if len(found) >= PANORAMAX_MOST and e - w > 1e-4:
+            x, y = (w + e) / 2, (s_ + n) / 2
+            boxes += [(w, s_, x, y), (x, s_, e, y), (w, y, x, n), (x, y, e, n)]
+        else:
+            items += found
+    for item in {item["id"]: item for item in items}.values():
         p = item["properties"]
         if p.get("license") not in LICENCES or p.get("view:azimuth") is None:
             continue
@@ -163,8 +178,72 @@ def find_photos(bbox, sequence):
             "azimuth": float(p["view:azimuth"]), "url": item["assets"]["sd"]["href"],
             "sharp": item["assets"]["hd"]["href"],
             "licence": p["license"], "by": names[-1] if names else "unknown",
-            "ride": item["collection"], "time": p.get("datetime") or "",
+            "ride": item["collection"], "time": p.get("datetime") or "", "via": "Panoramax",
         })
+    return photos
+
+
+def mapillary_token():
+    """The key to Mapillary's catalogue, from the file MAPILLARY_TOKEN_FILE names or ~/.mapillary_token; None without one."""
+    path = Path(os.environ.get("MAPILLARY_TOKEN_FILE") or Path.home() / ".mapillary_token")
+    return path.read_text().strip() if path.is_file() else None
+
+
+def mapillary_photos(bbox, sequence, token):
+    """
+    What Mapillary has in the area: 360° photos, with the place and direction
+    Mapillary has worked out for each from the photos themselves (OpenSfM),
+    which is nearer than the phone's. The catalogue gives at most 2000 photos
+    for a box and no more pages: a box that is full is asked for in quarters.
+    """
+    fields = "id,computed_geometry,geometry,computed_compass_angle,compass_angle,captured_at,sequence,creator,thumb_2048_url,thumb_original_url"
+    # Asked for in small boxes: a large one the catalogue refuses.
+    across = max(int(np.ceil((bbox[2] - bbox[0]) / MAPILLARY_BOX)), 1)
+    up = max(int(np.ceil((bbox[3] - bbox[1]) / MAPILLARY_BOX)), 1)
+    xs, ys = np.linspace(bbox[0], bbox[2], across + 1), np.linspace(bbox[1], bbox[3], up + 1)
+    photos, boxes = [], [(xs[i], ys[j], xs[i + 1], ys[j + 1]) for i in range(across) for j in range(up)]
+    while boxes:
+        w, s_, e, n = boxes.pop()
+        query = urllib.parse.urlencode({"fields": fields, "bbox": f"{w},{s_},{e},{n}", "is_pano": "true", "limit": MAPILLARY_MOST})
+        request = urllib.request.Request(f"{MAPILLARY}?{query}", headers={"User-Agent": AGENT, "Authorization": f"OAuth {token}"})
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(request, timeout=120) as response:
+                    items = json.loads(response.read())["data"]
+                break
+            except OSError:
+                if attempt == 3:
+                    raise
+                time.sleep(5 * (attempt + 1))
+        if len(items) >= MAPILLARY_MOST and e - w > 1e-4:
+            x, y = (w + e) / 2, (s_ + n) / 2
+            boxes += [(w, s_, x, y), (x, s_, e, y), (w, y, x, n), (x, y, e, n)]
+            continue
+        for item in items:
+            place = (item.get("computed_geometry") or item.get("geometry") or {}).get("coordinates")
+            azimuth = item.get("computed_compass_angle", item.get("compass_angle"))
+            if not place or azimuth is None or not item.get("thumb_2048_url"):
+                continue
+            if sequence and item.get("sequence") != sequence:
+                continue
+            photos.append({
+                "id": f"m{item['id']}", "lon": place[0], "lat": place[1], "azimuth": float(azimuth),
+                "url": item["thumb_2048_url"], "sharp": item.get("thumb_original_url") or item["thumb_2048_url"],
+                "licence": "CC-BY-SA-4.0", "by": (item.get("creator") or {}).get("username") or "unknown",
+                "ride": f"m{item.get('sequence')}", "via": "Mapillary",
+                "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(item.get("captured_at", 0) / 1000)),
+            })
+    return list({q["id"]: q for q in photos}.values())
+
+
+def find_photos(bbox, sequence):
+    """The 360° photos of the area with a direction: Panoramax's, and Mapillary's where there is a key to it."""
+    photos = panoramax_photos(bbox, sequence)
+    token = mapillary_token()
+    if token:
+        more = mapillary_photos(bbox, sequence, token)
+        print(f"{len(photos)} photos from Panoramax, {len(more)} from Mapillary", flush=True)
+        photos += more
     return photos
 
 
@@ -820,7 +899,8 @@ def main():
     used = sorted(used)
     people = sorted({photos[n]["by"] for n in used})
     licences = sorted({photos[n]["licence"] for n in used})
-    notice = (f"Facades: photos by {', '.join(people)} via Panoramax, processed, "
+    via = " and ".join(sorted({photos[n].get("via", "Panoramax") for n in used}))
+    notice = (f"Facades: photos by {', '.join(people)} via {via}, processed, "
               f"{' / '.join(licences).replace('-', ' ')}")
     target = out / "facades.npz"
     np.savez_compressed(target, walls=np.array(walls, float), pixels=np.concatenate(pictures), notice=notice)
