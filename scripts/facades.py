@@ -54,7 +54,9 @@ a strip of sky at its end, which is cut away. A picture with blue sky far
 down into it shows something else than the wall, a street or the house
 behind, and is not used. Neither is one whose upright lines lean: what is
 plumb on a wall is plumb in its picture wherever the camera stood, so
-leaning corners and window sides mean the photo is turned wrong. What little sky is left, between gables and
+leaning corners and window sides mean the photo is turned wrong. Nor one
+where many of the lines that should run level slant: they lie on another
+wall, round the corner or behind, seen at an angle. What little sky is left, between gables and
 beside dormers, is painted over in the wall's colour. Nor are pictures of walls lower than a storey and
 a half, which from the street are mostly fence and hedge. Trees, cars and
 people still end up on the walls.
@@ -870,6 +872,37 @@ def off_plumb(patch):
     return float(abs(lean[order][np.searchsorted(summed, summed[-1] / 2)]))
 
 
+LEVEL_NEAR = 35.0           # degrees off level within which a line is taken for a level one
+LEVEL_OFF = 6.0             # degrees off level beyond which it is aslant
+LEVEL_FEWEST = 8            # times PLUMB_LONG of level lines needed to tell
+LEVEL_ASLANT = 0.4          # share of them that may be aslant
+
+
+def aslant(patch):
+    """
+    How much of what runs level on a wall's picture does not: the share,
+    by length, of its near-level lines (window sills, cornices, balcony
+    fronts) that slant. Seen from straight in front, as the picture is,
+    every level line on the wall is level wherever the camera stood. A
+    line that slants lies on another plane: the house round the corner,
+    or the wall of the house behind, seen at an angle. A picture with many
+    of them shows something else than the wall. None where too few level
+    lines are found to tell.
+    """
+    grey = patch.mean(axis=0).astype(np.uint8)
+    long = int(PLUMB_LONG * PIXELS)
+    lines = cv2.HoughLinesP(cv2.Canny(grey, 40, 120), 1, np.pi / 180, threshold=long, minLineLength=long, maxLineGap=2)
+    if lines is None:
+        return None
+    x1, y1, x2, y2 = np.asarray(lines, float).reshape(-1, 4).T
+    slant = np.abs((np.degrees(np.arctan2(y2 - y1, x2 - x1)) + 90) % 180 - 90)
+    length = np.hypot(x2 - x1, y2 - y1)
+    level = slant < LEVEL_NEAR
+    if length[level].sum() < LEVEL_FEWEST * long:
+        return None
+    return float(length[level & (slant > LEVEL_OFF)].sum() / length[level].sum())
+
+
 def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, finer=1, lens=None, houses=None):
     """
     One piece of wall cut out of a photo (colours, rows, columns), as
@@ -880,7 +913,7 @@ def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, fin
     away too, and the rest fills the wall. Returns how much of it is not
     wall, the picture, and the heights it runs between; nothing where it
     shows mostly sky throughout, or sky where the wall should be, or
-    upright lines that lean, or where
+    upright lines that lean, or level ones that slant, or where
     an ordinary photo (lens) does not have the whole piece in its frame.
     Where the photo comes with a reading of what in it is house (houses),
     what is not wall is all that is not house: road, cars, the inside of
@@ -905,7 +938,7 @@ def wall_picture(image, camera, eye, azimuth, turn, start, end, top, bottom, fin
         top -= cut / tall * (top - bottom)
     left, right = sky_beside(patch)
     patch = patch[:, :, left:patch.shape[2] - right]
-    if sky_through(patch) or (off_plumb(patch) or 0) > PLUMB_OFF:
+    if sky_through(patch) or (off_plumb(patch) or 0) > PLUMB_OFF or (aslant(patch) or 0) > LEVEL_ASLANT:
         return None
     other = not_wall(patch)
     if houses is not None:

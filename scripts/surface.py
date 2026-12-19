@@ -97,7 +97,8 @@ TREE_LOWEST = 2.0    # metres above ground: lower than this is not rounded as a 
 LEAFY = 0.15         # share of the hits round a cell that went on through: more is a tree
 LEAF_AROUND = 5      # cells: the side of the square that share is counted in
 CROWN = 4            # cells in from a crown's edge where it has its full height
-CROWN_FOOT = 0.4     # share of its height a crown keeps at its very edge
+CROWN_FOOT = 0.6     # share of its height a crown keeps at its very edge
+CROWN_TOP = 0.5      # share of the way in from its edge where a crown has its full height
 CLUTTER = 2          # cells: what is no wider than twice this is clutter, not a tree
 CLUTTER_HEIGHT = 0.5 # metres above ground below which nothing is cleared
 SIZE = 512
@@ -231,7 +232,8 @@ def rounded(rest, ground, through):
     # How far in the middle of this crown is: a small tree is rounded over its own width.
     reach = 2 * CROWN + 1
     middle = np.minimum(cv2.dilate(inside, np.ones((reach, reach), np.uint8)), CROWN)
-    share = np.sqrt(np.clip(inside / np.maximum(middle, 1.0), 0.0, 1.0))
+    # Full height over the inner half of the crown, falling off steeply to its edge: a crown is round on top.
+    share = np.sqrt(np.clip(inside / np.maximum(CROWN_TOP * middle, 1.0), 0.0, 1.0))
     share = np.maximum(share, CROWN_FOOT)
     return np.where(tree > 0, ground + above * share, rest).astype(np.float32)
 

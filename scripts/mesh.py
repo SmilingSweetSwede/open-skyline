@@ -125,6 +125,8 @@ TOGETHER = 2         # the level whose squares are built side by side, each with
 EDGE = 256.0         # metres: the area built is widened to whole multiples of this
 MODEL_LICENCE = "CC BY-SA 4.0"
 WALL_COLOUR = (204, 196, 181)  # a wall nobody has photographed
+PART_GAP = 0.5       # metres between two footprints that are parts of one house
+PART_SMALLER = 3.0   # times smaller than the house a part of it is
 WALL_SHRINK = (1, 3, 6)  # how much smaller the wall pictures are on the finest level built, the one above it, and the rest
 SHEET = 2048         # pixels: width of the sheet a square's wall pictures are gathered on
 GROUND_EDGE = 0.6    # metres round a house lying in the photo that are drawn over too: eaves, and the lean is not exact
@@ -757,7 +759,21 @@ def main():
         for owner, own in FACADES_OF.items():
             typical = np.median([np.median(FACADES["pictures"][n].reshape(3, -1), axis=1) for n in own], axis=0)
             COLOUR_OF[owner] = tuple(int(v) for v in typical)
-        print(f"{len(table)} walls have a picture, from out/{args.area}/{facades.name}")
+        # A tower or a wing with a footprint of its own is a part of the house it stands against:
+        # where nobody has photographed it, it is given that house's colour.
+        borrowed = 0
+        for i in range(len(FOOTPRINTS)):
+            if i in COLOUR_OF:
+                continue
+            for j in TREE.query(FOOTPRINTS[i].buffer(PART_GAP)):
+                if (j in FACADES_OF and FOOTPRINTS[j].area >= PART_SMALLER * FOOTPRINTS[i].area
+                        and properties[j].get("purpose") == properties[i].get("purpose")
+                        and FOOTPRINTS[i].distance(FOOTPRINTS[j]) <= PART_GAP):
+                    COLOUR_OF[i] = COLOUR_OF[j]
+                    borrowed += 1
+                    break
+        print(f"{len(table)} walls have a picture, from out/{args.area}/{facades.name}; "
+              f"{borrowed} parts of houses without one take their house's colour")
 
     lean = OUT / args.area / "lean.json"
     if lean.exists():

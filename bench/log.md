@@ -197,3 +197,18 @@ Trees built as separate crowns on trunks (round 9) are taken out again. The
 model is to be the laser's surface, one layer, with nothing placed on top
 of it: what is done for trees is done to that surface. Trees are rounded
 there as in round 6.
+
+## Round 13: pictures of another wall, towers' colour, round crowns (kept)
+
+- `aslant`: in a wall's picture, seen from straight in front, what runs
+  level on the wall runs level wherever the camera stood. Where more than
+  40 % of the near-level lines slant, the picture shows another plane: the
+  house round the corner, or one behind, at an angle (problem A). Göteborg:
+  217 pictures to 173; of the 61 that went, nearly all were wrong (road,
+  lorries, walls at an angle), a handful were good. In Uppsala's earlier
+  pictures 276 of 1,685 that could be told would go, most of them wrong.
+- A footprint without a picture that stands against a house of the same
+  use, three or more times larger, takes that house's colour: towers and
+  wings (the cathedral's towers were cream). 37 in Göteborg.
+- Crowns in the laser's surface reach full height half way in from their
+  edge and keep 60 % of it at the edge: round tops, not spikes.

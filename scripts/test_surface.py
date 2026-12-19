@@ -26,7 +26,7 @@ out = surface.rounded(rest, ground, through)
 results = [
     check("the middle of the crown keeps its height", float(out[15, 15]), 30.0),
     check("the gap in the crown is closed", bool(out[14, 14] > 25.0), True),
-    check("the crown is lower at its edge", bool(out[10, 15] < out[12, 15] < out[15, 15]), True),
+    check("the crown is lower at its edge, round on top", bool(out[10, 15] < out[12, 15] <= out[15, 15]), True),
     check("but stands at its edge", bool(out[10, 15] >= 10.0 + 20.0 * surface.CROWN_FOOT), True),
     check("the shed is as measured", bool((out[30:36, 30:36] == 18.0).all()), True),
     check("the ground is as measured", bool((out[:8] == 10.0).all()), True),

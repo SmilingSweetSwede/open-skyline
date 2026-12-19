@@ -77,6 +77,18 @@ leaning = facades.off_plumb(turned)
 ok = upright is not None and upright < 1 and leaning is not None and 10 < leaning < 14 and facades.off_plumb(np.full((3, TALL, WIDE), 150, np.uint8)) is None
 print(("ok   " if ok else "FAIL ") + f"windows stand plumb in a wall's picture ({upright}°), lean in one turned 12° ({leaning}°), and a bare wall cannot tell")
 results.append(ok)
+square = wall(BRICK)
+for y in range(TALL // 6, TALL, TALL // 6):
+    square[:, y:y + 2] = 40                       # courses and sills, level
+corner = square.copy()
+for k, y in enumerate(range(-TALL, TALL, TALL // 6)):
+    cv2.line(corner[0], (WIDE // 3, y), (WIDE, y + WIDE // 4), 40, 2)   # the same lines on a wall seen at an angle
+    cv2.line(corner[1], (WIDE // 3, y), (WIDE, y + WIDE // 4), 40, 2)
+    cv2.line(corner[2], (WIDE // 3, y), (WIDE, y + WIDE // 4), 40, 2)
+flat, other = facades.aslant(square), facades.aslant(corner)
+ok = flat is not None and flat < 0.1 and other is not None and other > facades.LEVEL_ASLANT
+print(("ok   " if ok else "FAIL ") + f"level lines run level on a wall ({flat}), and slant on one seen at an angle ({other})")
+results.append(ok)
 # An ordinary photo: a camera held level, looking north, with a lens that sees 45° to each side.
 north = {"kind": "perspective", "focal": 0.5, "bend": [0.0, 0.0], "azimuth": 0.0,
          "held": cv2.Rodrigues(np.array([[1.0, 0, 0], [0, 0, -1], [0, 1, 0]]))[0].ravel().tolist()}
