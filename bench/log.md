@@ -190,3 +190,10 @@ which has grown fourfold, and is not comparable with earlier rounds.
 - Not done: a picture for the part of a wall an ordinary photo does see,
   where it does not see all of it. Most pieces fall on that (132 of 154 in
   the trial).
+
+## Round 12: trees back in the laser's surface (user's decision)
+
+Trees built as separate crowns on trunks (round 9) are taken out again. The
+model is to be the laser's surface, one layer, with nothing placed on top
+of it: what is done for trees is done to that surface. Trees are rounded
+there as in round 6.

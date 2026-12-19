@@ -102,7 +102,7 @@ from roofdetails import wall_inside
 from roofshapes import Outline, creases, height, raised
 from roofspires import EDGE as SPIRE_EDGE, distance as spire_distance
 from walls import drawn
-from surface import CELL, close_gaps, ground_under, highest_per_cell, put_down, read_footprints, roofs_and_rest, seen_through, trees
+from surface import CELL, close_gaps, ground_under, highest_per_cell, put_down, read_footprints, roofs_and_rest, rounded, seen_through
 
 REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "data"
@@ -128,11 +128,6 @@ WALL_COLOUR = (204, 196, 181)  # a wall nobody has photographed
 WALL_SHRINK = (1, 3, 6)  # how much smaller the wall pictures are on the finest level built, the one above it, and the rest
 SHEET = 2048         # pixels: width of the sheet a square's wall pictures are gathered on
 GROUND_EDGE = 0.6    # metres round a house lying in the photo that are drawn over too: eaves, and the lean is not exact
-TREE_COLOUR = (72, 96, 62)     # a tree where no photo shows it
-TRUNK_COLOUR = (92, 78, 62)
-GREENER = 1.02       # times greener than red and blue the photo is at a tree in leaf
-TRUNK_SHARE = 0.18   # share of a tree's height that is bare trunk under its crown
-BUSH = 4.0           # metres: lower than this a tree has no trunk to see
 OVER = 128.0         # metres: the most a square's photo reaches past it, for houses that do
 STRAIGHT = 0.999     # cosine of the angle between two stretches of an outline that are still one wall
 WALL_FOOT = 1.0      # metres a wall continues below the ground, so no gap shows on a slope
@@ -140,7 +135,7 @@ A, F = 6378137.0, 1 / 298.257223563  # the WGS84 ellipsoid
 
 # Filled in by main() and read by the worker processes, which are forks of it.
 ROOF = REST = WHOLE = GROUND = TRANSFORM = CRS = TO_LONLAT = ORIGIN = AXES = TREE = FOLDER = None
-FOOTPRINTS = HEIGHTS = POINTS = PHOTOS = TREES = None
+FOOTPRINTS = HEIGHTS = POINTS = PHOTOS = None
 BOUNDS = None        # west, south, east, north of the area built
 SHAPES = None        # the roof shape of each part of each building, from scripts/roofshapes.py
 DRAWN_WALLS = True   # walls without a photo are drawn with windows; --plain-walls leaves them one colour
@@ -332,86 +327,6 @@ def shaded(triangles, colour):
     rgb = np.clip(np.array(colour)[None, :] * bright[:, None], 0, 255)
     rgba = np.column_stack([rgb, np.full(len(rgb), 255)]).astype(np.uint8)
     return np.repeat(rgba, 3, axis=0)
-
-
-def ball(around, bands):
-    """A ball of radius one as triangles: its corners, three by three."""
-    turn = np.linspace(0, 2 * np.pi, around, endpoint=False)
-    rise = np.linspace(-np.pi / 2, np.pi / 2, bands + 1)
-    ring = lambda k, shift: np.column_stack([np.cos(turn + shift) * np.cos(rise[k]), np.sin(turn + shift) * np.cos(rise[k]),
-                                             np.full(around, np.sin(rise[k]))])
-    corners = []
-    for k in range(bands):
-        low, high = ring(k, 0.0), ring(k + 1, 0.0)
-        for j in range(around):
-            a, b, c, d = low[j], low[(j + 1) % around], high[(j + 1) % around], high[j]
-            if k > 0:
-                corners += [a, b, d]
-            if k < bands - 1:
-                corners += [b, c, d]
-    return np.array(corners)
-
-
-BALLS = {True: ball(5, 3), False: ball(8, 5)}
-TRUNK = np.array([[np.cos(t), np.sin(t)] for t in np.linspace(0, 2 * np.pi, 4, endpoint=False)])
-
-
-def as_stored(colour):
-    """A colour of the photo as a mesh's corner holds it: a viewer takes a corner's colour for an
-    amount of light, not for the number in a picture, and shows the photo's own numbers far too pale."""
-    return (np.asarray(colour, float) / 255.0) ** 2.2 * 255.0
-
-
-def tree_shapes(chosen, picture, west, north, pixel, coarse):
-    """
-    The trees of one square as triangles and a colour for every corner. A
-    tree is a crown, a ball as wide as the laser found the crown and reaching
-    from a quarter of the tree's height to its top, on a trunk. Its colour
-    is the photo's where it stands, darker below and on the side away from
-    the sun. No two are alike: each is turned and flattened a little by
-    where it stands.
-    """
-    unit = BALLS[coarse]
-    points, colours = [], []
-    light = np.array([-0.5, -0.6, 0.62]) / np.linalg.norm([-0.5, -0.6, 0.62])
-    for x, y, foot, tall, radius in chosen:
-        own = np.random.default_rng(int(x * 7 + y * 13) & 0xFFFFFF)     # the same tree every time it is built
-        turn, wider = own.uniform(0, 2 * np.pi), own.uniform(0.9, 1.15, 2)
-        low = TRUNK_SHARE * tall if tall > BUSH else 0.0
-        half = (tall - low) / 2
-        c, s_ = np.cos(turn), np.sin(turn)
-        crown = unit * np.array([radius * wider[0], radius * wider[1], half])
-        crown = np.column_stack([crown[:, 0] * c - crown[:, 1] * s_, crown[:, 0] * s_ + crown[:, 1] * c, crown[:, 2]])
-        colour = TREE_COLOUR
-        if picture is not None:
-            col, row = int((x - west) / pixel), int((north - y) / pixel)
-            reach = max(int(radius * 0.6 / pixel), 1)
-            patch = picture[:3, max(row - reach, 0):row + reach + 1, max(col - reach, 0):col + reach + 1]
-            if patch.size and patch.any():
-                seen = patch.reshape(3, -1).mean(axis=1)
-                # A photo taken before the leaves are out shows twigs and the ground through them,
-                # grey: the tree is drawn in leaf, as light or dark as the photo has it.
-                in_leaf = seen[1] > GREENER * max(seen[0], seen[2])
-                colour = seen if in_leaf else np.array(TREE_COLOUR) * np.clip(seen.mean() / np.mean(TREE_COLOUR), 0.75, 1.25)
-        # Lit from above and from the sun's side; a crown is darker inside than a wall is.
-        normal = unit / np.maximum(np.linalg.norm(unit, axis=1, keepdims=True), 1e-9)
-        normal = np.column_stack([normal[:, 0] * c - normal[:, 1] * s_, normal[:, 0] * s_ + normal[:, 1] * c, normal[:, 2]])
-        bright = np.clip(0.85 + 0.25 * normal[:, 2] + 0.3 * (normal @ light), 0.5, 1.4) * own.uniform(0.92, 1.05)
-        points.append(crown + [x, y, foot + low + half])
-        colours.append(np.clip(as_stored(colour)[None, :] * bright[:, None], 0, 255))
-        if low and not coarse:
-            thick = np.clip(tall * 0.02, 0.15, 0.5)
-            ring = np.column_stack([x + TRUNK[:, 0] * thick, y + TRUNK[:, 1] * thick])
-            up = low + half * 0.5
-            for j in range(4):
-                a, b = ring[j], ring[(j + 1) % 4]
-                quad = np.array([[*a, foot], [*b, foot], [*b, foot + up], [*a, foot], [*b, foot + up], [*a, foot + up]])
-                points.append(quad)
-                colours.append(np.tile(as_stored(TRUNK_COLOUR) * (0.7 + 0.1 * j), (6, 1)))
-    if not points:
-        return None, None
-    rgb = np.vstack(colours)
-    return np.vstack(points), np.column_stack([rgb, np.full(len(rgb), 255)]).astype(np.uint8)
 
 
 def jpeg(image):
@@ -701,13 +616,6 @@ def square(level, west, south, children=None):
             picture = np.concatenate([picture, ground], axis=2)
             uv[:, 0] /= 2
             uv[:of_ground, 0] += 0.5
-    if houses and TREES is not None and len(TREES):
-        here = TREES[(TREES[:, 0] >= max(west, BOUNDS[0])) & (TREES[:, 0] < min(east, BOUNDS[2]))
-                     & (TREES[:, 1] >= max(south, BOUNDS[1])) & (TREES[:, 1] < min(north, BOUNDS[3]))]
-        crowns, crown_colours = tree_shapes(here, picture, photo_west, photo_north, pixel, coarse=level + 2 < DEPTH or step > 2)
-        if crowns is not None:
-            spire_points.append(crowns)
-            spire_colours.append(crown_colours)
     picture = jpeg(picture) if picture is not None else None
     surface = local(points[:, 0], points[:, 1], points[:, 2])
     everything = [surface]
@@ -773,7 +681,7 @@ def entry(tile):
 
 
 def main():
-    global TREES, ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
+    global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
     global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES, ROOF_COLOURS, LEAN, DRAWN_WALLS
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
@@ -810,8 +718,7 @@ def main():
     ROOF_COLOURS = [tuple(int(str(q.get("roof") or "#5a5f66")[k:k + 2], 16) for k in (1, 3, 5)) for q in properties]
     down = put_down(tiles, TRANSFORM, GROUND)
     ROOF, REST = roofs_and_rest(surface, TRANSFORM, GROUND, FOOTPRINTS, down)
-    REST, TREES = trees(REST, GROUND, seen_through(tiles, TRANSFORM, surface.shape), TRANSFORM)
-    print(f"{len(TREES)} trees")
+    REST = rounded(REST, GROUND, seen_through(tiles, TRANSFORM, surface.shape))
     WHOLE = np.where(np.isnan(surface) | (down & np.isfinite(GROUND)), GROUND, surface)
     POINTS = shapely.get_coordinates(shapely.point_on_surface(FOOTPRINTS))
     TREE = shapely.STRtree(FOOTPRINTS)

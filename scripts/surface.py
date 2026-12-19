@@ -94,14 +94,10 @@ FINE = 0.5           # metres per cell once walls are straightened: the width of
 MIN_ROOF = 2.0       # metres above ground: lower than this inside a footprint is not its roof
 EDGE = 1.0           # metres outside a footprint where the laser may still have hit its roof
 TREE_LOWEST = 2.0    # metres above ground: lower than this is not rounded as a tree
-LEAFY = 0.08         # share of the hits round a cell that went on through: more is a tree
+LEAFY = 0.15         # share of the hits round a cell that went on through: more is a tree
 LEAF_AROUND = 5      # cells: the side of the square that share is counted in
-CROWN_GAP = 5        # cells: gaps in a crown narrower than this are closed
-CROWN_EVEN = 1.5     # cells: how far a crown's heights are evened out before its top is looked for
-TREES_APART = 2      # cells: two tops nearer than this are one tree
-CROWN_FULL = 1.15    # a crown is this much wider than a circle of its cells: a ball narrows above and below
-CROWN_NARROWEST = 1.2  # metres: the least radius of a crown
-CROWN_WIDEST = 0.5   # a crown's radius is at most this share of the tree's height
+CROWN = 4            # cells in from a crown's edge where it has its full height
+CROWN_FOOT = 0.4     # share of its height a crown keeps at its very edge
 CLUTTER = 2          # cells: what is no wider than twice this is clutter, not a tree
 CLUTTER_HEIGHT = 0.5 # metres above ground below which nothing is cleared
 SIZE = 512
@@ -217,49 +213,27 @@ def seen_through(tiles, transform, size):
     return through / np.maximum(hits, 1e-6)
 
 
-def trees(rest, ground, through, transform):
+def rounded(rest, ground, through):
     """
-    The trees taken out of the surface, one by one: the surface with ground
-    where they stood, and for each tree its place, the ground's height there,
-    how tall it is and how wide its crown.
-
-    As heights in cells of a metre a tree is a clump of spikes, full height
-    in one cell and the ground in the next, where the laser slipped through;
-    drawn as a grid of a few metres it is a cone with the photo smeared down
-    it. Trees are what stands above the ground and lets the laser through:
-    a shed with no footprint, a wall or a rock does not, and stays as it is.
-    Each top of the evened-out crowns is a tree, and the cells nearest to it
-    are its crown.
+    The trees with rounded crowns. As measured, in cells of a metre, a tree
+    is a clump of spikes: full height in one cell, the ground in the next
+    where the laser slipped through, with the photo smeared down every drop.
+    Each tree is closed to one crown, lowered towards its edge and kept at
+    its height in the middle. Trees are what stands above the ground and lets the laser through;
+    a shed with no footprint, a wall or a rock does not and stays as it is.
     """
     above = np.nan_to_num(rest - ground, nan=0.0).astype(np.float32)
     # Between the twigs the laser reached the ground: a crown is as high there as beside.
-    wide, narrow = np.ones((CROWN_GAP, CROWN_GAP), np.uint8), np.ones((3, 3), np.uint8)
-    above = np.maximum(above, cv2.erode(cv2.dilate(above, wide), wide))
+    whole = np.ones((3, 3), np.uint8)
+    above = np.maximum(above, cv2.erode(cv2.dilate(above, whole), whole))
     tree = ((above > TREE_LOWEST) & (through > LEAFY)).astype(np.uint8)
-    tree = cv2.dilate(cv2.erode(tree, narrow), narrow) & tree      # a cell or two alone is no tree
-    evened = cv2.GaussianBlur(above * tree, (0, 0), CROWN_EVEN) / np.maximum(
-        cv2.GaussianBlur(tree.astype(np.float32), (0, 0), CROWN_EVEN), 1e-6)
-    evened *= tree
-    # Where a crown is level, its middle is the top: a hair is added the further in a cell lies.
-    evened += 1e-3 * cv2.GaussianBlur(cv2.distanceTransform(tree, cv2.DIST_L2, 5), (0, 0), CROWN_EVEN)
-    apart = np.ones((2 * TREES_APART + 1, 2 * TREES_APART + 1), np.uint8)
-    top = (tree > 0) & (evened >= cv2.dilate(evened, apart)) & (evened > TREE_LOWEST)
-    rows, cols = np.nonzero(top)
-    if len(rows) == 0:
-        return rest, np.zeros((0, 5))
-    # Every cell of tree goes to the top nearest to it.
-    _, nearest = cv2.distanceTransformWithLabels((~top).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
-    of_label = np.zeros(nearest.max() + 1, np.int64)
-    of_label[nearest[rows, cols]] = np.arange(len(rows))
-    whose = of_label[nearest[tree > 0]]
-    cells = np.bincount(whose, minlength=len(rows))
-    tall = above[rows, cols].copy()
-    np.maximum.at(tall, whose, above[tree > 0])
-    radius = np.clip(CROWN_FULL * np.sqrt(cells * CELL * CELL / np.pi), CROWN_NARROWEST, CROWN_WIDEST * tall)
-    x = transform.c + (cols + 0.5) * CELL
-    y = transform.f - (rows + 0.5) * CELL
-    without = np.where((tree > 0) & np.isfinite(ground), ground, rest).astype(np.float32)
-    return without, np.column_stack([x, y, ground[rows, cols], tall, radius])
+    inside = cv2.distanceTransform(tree, cv2.DIST_L2, 5)
+    # How far in the middle of this crown is: a small tree is rounded over its own width.
+    reach = 2 * CROWN + 1
+    middle = np.minimum(cv2.dilate(inside, np.ones((reach, reach), np.uint8)), CROWN)
+    share = np.sqrt(np.clip(inside / np.maximum(middle, 1.0), 0.0, 1.0))
+    share = np.maximum(share, CROWN_FOOT)
+    return np.where(tree > 0, ground + above * share, rest).astype(np.float32)
 
 
 def highest_around(values):

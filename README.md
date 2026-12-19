@@ -51,7 +51,7 @@ A map engine's terrain cannot stand a wall straight. A mesh of triangles can. `s
 
 The result is [3D Tiles](https://www.ogc.org/standards/3dtiles/), the open standard for large 3D models: squares of 4096 down to 256 m at five levels of detail, each one glTF file. `--levels 6` adds a sharper sixth. The two coarsest levels are a whole town in 150 kB, so a viewer has something to show within a second. `viewer/cesium.html` shows it with [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0), without a Cesium ion account. The same files can be shown with deck.gl or three.js.
 
-Six square kilometres of central Uppsala: 102 squares in 40 seconds, 81 MB. Positions are stored as 16-bit steps, with no further compression yet. Trees are taken out of the surface and built one by one: where the laser went on through what it hit there is foliage, each top of it is a tree, and the tree is drawn as a crown on a trunk, as tall and as wide as the laser found it, in the photo's colour where it stands. Central Uppsala has 40,000 of them.
+Six square kilometres of central Uppsala: 102 squares in 40 seconds, 81 MB. Positions are stored as 16-bit steps, with no further compression yet. Trees are rounded: where the laser went on through what it hit there is foliage, and what stands there is closed to one crown, lowered towards its edge. They are still cones more than trees.
 
 ### Roof shapes
 
