@@ -216,3 +216,23 @@ there as in round 6.
 Uppsala after rounds 11-13: 2,331 walls with a picture (2,485), 82 of them
 from Mapillary's ordinary photos; the wrong ones went. 126 towers and wings
 take their house's colour: the cathedral's towers are brick, not cream.
+
+## Round 14: planes that lie on one plane are one, apart or not (kept)
+
+Problem B. The cathedral's roof was 42 planes: the nave's faces were cut in
+two at the crossing, the aisles' in up to eight pieces between the
+buttresses, each a few centimetres off the next, and where two met the roof
+got a step or a slot. Planes facing within 10° whose points together lie
+within 0.1 m of one plane are now made one even when they do not touch.
+The cathedral: 28 planes, error 0.20 m to 0.21 m; nave and transept run
+through the crossing. Whole of Uppsala: 3,895 roofs of planes (3,904),
+confidence median unchanged at 0.76. Still messy: the chancel's aisle round
+the east end.
+
+## Mapillary's point clouds: a first look
+
+The cloud of 37 photos round the cathedral (11,118 points), placed by its
+own reference: points standing 2.5 m or more above its ground lie no closer
+to the footprints' walls than chance (5 % within 0.5 m). Moved and turned to
+fit them best, 9 %. From phone photos the clouds are too loose to tell where
+a wall stands; to be tried on 360° rides.

@@ -51,6 +51,7 @@ FACING = 20.0       # degrees: how differently a joining point's own plane may f
 FEWEST = 12         # points a plane needs
 MERGE_FACING = 10.0 # degrees: two neighbouring planes facing closer than this may be one
 MERGE_SPREAD = 0.1  # metres: and are, if their points together lie this close to one plane
+MERGE_APART = 0.1   # metres: two planes apart from each other are one if their points lie this close to one plane
 CLUSTER = 8         # points a part needs, of what lies on no plane
 LOOSE = 0.3         # metres: such points that lie this close to a plane are one
 ABOVE = 3.0         # metres: such points this far above the planes around them are a tower, kept as a flat part
@@ -202,7 +203,13 @@ def segment(points):
 
 
 def merge(points, labels, planes, reach):
-    """Neighbouring planes that are one plane, grown from two seeds, are made one."""
+    """
+    Planes that are one plane are made one: grown from two seeds side by
+    side, or cut apart by what stands on the roof, a chimney, a dormer, a
+    tower at the crossing of a church. Two pieces of one roof left apart
+    lie a little off each other, and where they meet the roof gets a step
+    or a slot.
+    """
     while True:
         touching = set()
         for n in np.flatnonzero(labels >= 0):
@@ -210,12 +217,15 @@ def merge(points, labels, planes, reach):
                 if labels[m] >= 0 and labels[m] != labels[n]:
                     touching.add((min(labels[n], labels[m]), max(labels[n], labels[m])))
         best = None
-        for a, b in touching:
-            if planes[a][0] @ planes[b][0] < np.cos(np.radians(MERGE_FACING)):
-                continue
-            normal, offset, spread = plane_through(points[(labels == a) | (labels == b)])
-            if spread < MERGE_SPREAD and (best is None or spread < best[0]):
-                best = (spread, a, b, normal, offset)
+        for a in range(len(planes)):
+            for b in range(a + 1, len(planes)):
+                if planes[a][0] @ planes[b][0] < np.cos(np.radians(MERGE_FACING)):
+                    continue
+                normal, offset, spread = plane_through(points[(labels == a) | (labels == b)])
+                if spread >= (MERGE_SPREAD if (a, b) in touching else MERGE_APART):
+                    continue
+                if best is None or spread < best[0]:
+                    best = (spread, a, b, normal, offset)
         if best is None:
             break
         _, a, b, normal, offset = best
