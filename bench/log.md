@@ -212,3 +212,7 @@ there as in round 6.
   wings (the cathedral's towers were cream). 37 in Göteborg.
 - Crowns in the laser's surface reach full height half way in from their
   edge and keep 60 % of it at the edge: round tops, not spikes.
+
+Uppsala after rounds 11-13: 2,331 walls with a picture (2,485), 82 of them
+from Mapillary's ordinary photos; the wrong ones went. 126 towers and wings
+take their house's colour: the cathedral's towers are brick, not cream.
