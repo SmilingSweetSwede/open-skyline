@@ -135,3 +135,18 @@ there, it reads where the roof is shown. It now runs after `lean.py`.
 - Uppsala: a roof's pixels are typically 14.8 of 255 apart, from 15.5.
 - The colour is used for spires, walls on roofs and the flat map, not for
   the roofs of the 3D model, which have the photo itself: little to see.
+
+## Round 9: every tree a crown on a trunk (kept)
+
+Rounding the crowns in the surface (round 6) left cones: the ground is a
+grid of two to four metres, and a crown eight metres wide is two or three
+corners of it. Trees are now taken out of the surface (`surface.trees`) and
+built one by one as a ball on a trunk (`mesh.tree_shapes`), with the height
+and width the laser found and the photo's colour. Set beside Google's
+pictures of the same places:
+
+- Uppsala, 39,949 trees: parks and the trees along the river look like
+  trees from every bench view. 179 MB, from 172.
+- A few cones are left where a crown is too dense to let the laser through.
+- Corner colours are stored as amounts of light (`mesh.as_stored`): the
+  photo's own numbers came out pale grey.
