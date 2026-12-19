@@ -246,3 +246,30 @@ facade stands 0.66 m from its footprint (median), 2.3 m for one in ten.
 Signed, -0.2 m: 60 walls stand more than half a metre inside their
 footprint, 31 outside. Footprints drawn along the eaves would do that.
 Nothing in the model is changed by it yet.
+
+## Round 16: a score from the street photos, and a loop that sets the model by it
+
+`scripts/score.py`: one Mapillary photo in five is held out (never used for
+a facade). From where each was taken, the model is looked at in the same
+directions: house or sky, against Mapillary's own reading of the photo.
+Trees are looked through. Göteborg 565 photos, model and photos agree on
+0.8990 of the pixels; Uppsala 568 photos, 0.8524.
+
+`scripts/loop.py` moves one setting a step, keeps it if the gain holds
+over a thousand random draws of the photos, stops after a round with
+nothing kept. First settings: where the walls stand (`scripts/wallfit.py`).
+
+Result: walls moved in by 0.25 m, or to where the point clouds put them,
+change the agreement by 0.00001 to 0.00003: nothing. Moved out by 0.25 m:
+0.0004 worse in both cities (clear). One step (point clouds at 0.25) passed
+the draws at +0.00003 and was taken back: a gain that small is no gain, and
+the loop now asks for at least 0.0005. The model is built as before.
+
+Why so little: fitting each photo's place by up to 2 m and its direction by
+2° raises the agreement from 0.888 to 0.909 (40 photos), more than any wall
+move, and most fits land at the edge of the search. Where a photo was taken
+is metres off, and Mapillary's reading of a photo is coarse at a house's
+edge; decimetres at a wall are lost in that. The score can judge bigger
+things: roof shapes, heights, missing or extra houses. Next: let it look at
+the roofs as built (roofs.json) instead of the laser's surface, so the roof
+settings can be looped over.

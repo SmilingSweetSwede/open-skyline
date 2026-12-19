@@ -1,0 +1,13 @@
+{"time": "2026-12-19 21:52", "start": {"walls": {"share": 0.0, "inset": 0.0, "limit": 1.5}}, "goteborg": 0.899, "uppsala": 0.85238}
+{"time": "2026-12-19 21:54", "round": 0, "try": "walls.inset=0.25", "gain": -1e-05, "sure_above": -0.00019, "worse_in": [], "kept": false, "goteborg": 0.89909, "uppsala": 0.85205}
+{"time": "2026-12-19 21:55", "round": 0, "try": "walls.inset=-0.25", "gain": -0.00038, "sure_above": -0.00064, "worse_in": ["goteborg", "uppsala"], "kept": false, "goteborg": 0.89868, "uppsala": 0.85167}
+{"time": "2026-12-19 21:56", "round": 0, "try": "walls.share=0.25", "gain": 3e-05, "sure_above": 0.0, "worse_in": [], "kept": true, "goteborg": 0.89904, "uppsala": 0.85238}
+{"time": "2026-12-19 21:58", "round": 0, "try": "walls.share=0.5", "gain": 0.0, "sure_above": -2e-05, "worse_in": [], "kept": false, "goteborg": 0.89904, "uppsala": 0.85238}
+{"time": "2026-12-19 21:59", "round": 0, "try": "walls.limit=2.0", "gain": 0.0, "sure_above": 0.0, "worse_in": [], "kept": false, "goteborg": 0.89904, "uppsala": 0.85238}
+{"time": "2026-12-19 22:01", "round": 0, "try": "walls.limit=1.0", "gain": 0.0, "sure_above": 0.0, "worse_in": [], "kept": false, "goteborg": 0.89904, "uppsala": 0.85238}
+{"time": "2026-12-19 22:02", "round": 1, "try": "walls.inset=0.25", "gain": -1e-05, "sure_above": -0.00019, "worse_in": [], "kept": false, "goteborg": 0.89913, "uppsala": 0.85205}
+{"time": "2026-12-19 22:04", "round": 1, "try": "walls.inset=-0.25", "gain": -0.00037, "sure_above": -0.00063, "worse_in": ["goteborg", "uppsala"], "kept": false, "goteborg": 0.89873, "uppsala": 0.85167}
+{"time": "2026-12-19 22:05", "round": 1, "try": "walls.share=0.5", "gain": 0.0, "sure_above": -2e-05, "worse_in": [], "kept": false, "goteborg": 0.89904, "uppsala": 0.85238}
+{"time": "2026-12-19 22:07", "round": 1, "try": "walls.share=0.0", "gain": -3e-05, "sure_above": -5e-05, "worse_in": ["goteborg"], "kept": false, "goteborg": 0.899, "uppsala": 0.85238}
+{"time": "2026-12-19 22:08", "round": 1, "try": "walls.limit=2.0", "gain": 0.0, "sure_above": 0.0, "worse_in": [], "kept": false, "goteborg": 0.89904, "uppsala": 0.85238}
+{"time": "2026-12-19 22:09", "round": 1, "try": "walls.limit=1.0", "gain": 0.0, "sure_above": 0.0, "worse_in": [], "kept": false, "goteborg": 0.89904, "uppsala": 0.85238}

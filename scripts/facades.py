@@ -107,6 +107,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 
 import cv2
@@ -224,7 +225,7 @@ def mapillary_photos(bbox, sequence, token):
     pages: a box that is full is asked for in quarters.
     """
     fields = ("id,computed_geometry,geometry,computed_compass_angle,compass_angle,captured_at,sequence,creator,"
-              "thumb_2048_url,thumb_original_url,is_pano,camera_type,camera_parameters,computed_rotation")
+              "thumb_2048_url,thumb_original_url,is_pano,camera_type,camera_parameters,computed_rotation,width,height")
     # Asked for in small boxes: a large one the catalogue refuses.
     across = max(int(np.ceil((bbox[2] - bbox[0]) / MAPILLARY_BOX)), 1)
     up = max(int(np.ceil((bbox[3] - bbox[1]) / MAPILLARY_BOX)), 1)
@@ -267,7 +268,7 @@ def mapillary_photos(bbox, sequence, token):
                 "id": f"m{item['id']}", "lon": place[0], "lat": place[1], "azimuth": float(azimuth),
                 "url": item["thumb_2048_url"], "sharp": item.get("thumb_original_url") or item["thumb_2048_url"],
                 "licence": "CC-BY-SA-4.0", "by": (item.get("creator") or {}).get("username") or "unknown",
-                "ride": f"m{item.get('sequence')}", "via": "Mapillary",
+                "ride": f"m{item.get('sequence')}", "via": "Mapillary", "size": [item.get("width"), item.get("height")],
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(item.get("captured_at", 0) / 1000)),
             })
     return list({q["id"]: q for q in photos}.values())
@@ -375,12 +376,23 @@ def houses_seen(photo, folder, token):
     return seen if seen.size > 1 else None
 
 
+HELD_OUT = 5          # one Mapillary photo in this many is kept for measuring the model by (scripts/score.py)
+
+
+def held_out(photo):
+    """Whether a photo is kept for measuring the model by, never used to build it: decided by its number alone."""
+    return photo.get("via") == "Mapillary" and zlib.crc32(photo["id"].encode()) % HELD_OUT == 0
+
+
 def find_photos(bbox, sequence):
-    """The photos of the area with a direction: Panoramax's 360° photos, and Mapillary's where there is a key to it."""
+    """
+    The photos of the area with a direction: Panoramax's 360° photos, and
+    Mapillary's where there is a key to it, less those kept for measuring.
+    """
     photos = panoramax_photos(bbox, sequence)
     token = mapillary_token()
     if token:
-        more = mapillary_photos(bbox, sequence, token)
+        more = [q for q in mapillary_photos(bbox, sequence, token) if not held_out(q)]
         print(f"{len(photos)} photos from Panoramax, {len(more)} from Mapillary "
               f"({sum(1 for q in more if q['lens'])} of them ordinary photos, not 360°)", flush=True)
         photos += more

@@ -102,6 +102,7 @@ from roofdetails import wall_inside
 from roofshapes import Outline, creases, height, raised
 from roofspires import EDGE as SPIRE_EDGE, distance as spire_distance
 from walls import drawn
+from wallfit import Walls, params as wall_params
 from surface import CELL, close_gaps, ground_under, highest_per_cell, put_down, read_footprints, roofs_and_rest, rounded, seen_through
 
 REPO = Path(__file__).resolve().parent.parent
@@ -141,6 +142,7 @@ FOOTPRINTS = HEIGHTS = POINTS = PHOTOS = None
 BOUNDS = None        # west, south, east, north of the area built
 SHAPES = None        # the roof shape of each part of each building, from scripts/roofshapes.py
 DRAWN_WALLS = True   # walls without a photo are drawn with windows; --plain-walls leaves them one colour
+MOVES = None         # where the walls stand, if not on the footprint's edge (scripts/wallfit.py)
 FACADES = None       # the walls that have a picture: their places, heights and pictures
 FACADES_OF = {}      # for each building, which of them are its own
 COLOUR_OF = {}       # for each building with a picture, its typical wall colour
@@ -262,13 +264,18 @@ def building(index, step):
         for ring in [polygon.exterior, *polygon.interiors]:
             xy = shapely.get_coordinates(ring)
             a, b = xy[:-1], xy[1:]
-            za, zb = top_or_edge(a), top_or_edge(b)
-            ra, ca = cell_of(a[:, 0], a[:, 1])
-            rb, cb = cell_of(b[:, 0], b[:, 1])
+            # The wall may stand off the footprint's edge, where the street shows it (scripts/wallfit.py):
+            # the roof stays over the whole footprint, and reaches past a wall moved in as eaves do.
+            # The wall goes up to the roof's underside where it stands.
+            moved = MOVES.ring(index, xy) if MOVES else xy
+            wa, wb = moved[:-1], moved[1:]
+            za, zb = top_or_edge(wa), top_or_edge(wb)
+            ra, ca = cell_of(wa[:, 0], wa[:, 1])
+            rb, cb = cell_of(wb[:, 0], wb[:, 1])
             ga, gb = GROUND[ra, ca] - WALL_FOOT, GROUND[rb, cb] - WALL_FOOT
             quads = np.stack([
-                np.column_stack([a, za]), np.column_stack([b, zb]),
-                np.column_stack([b, gb]), np.column_stack([a, ga]),
+                np.column_stack([wa, za]), np.column_stack([wb, zb]),
+                np.column_stack([wb, gb]), np.column_stack([wa, ga]),
             ], axis=1)
             picture = np.full(len(a), -1)
             place = np.zeros((len(a), 4, 2))
@@ -684,7 +691,7 @@ def entry(tile):
 
 def main():
     global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
-    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES, ROOF_COLOURS, LEAN, DRAWN_WALLS
+    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES, ROOF_COLOURS, LEAN, DRAWN_WALLS, MOVES
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
     p.add_argument("--bbox", help="west,south,east,north in WGS84: build only this part of the area")
@@ -723,6 +730,12 @@ def main():
     REST = rounded(REST, GROUND, seen_through(tiles, TRANSFORM, surface.shape))
     WHOLE = np.where(np.isnan(surface) | (down & np.isfinite(GROUND)), GROUND, surface)
     POINTS = shapely.get_coordinates(shapely.point_on_surface(FOOTPRINTS))
+    measured = OUT / args.area / "wallcheck.json"
+    MOVES = Walls(FOOTPRINTS, json.loads(measured.read_text()) if measured.exists() else [], wall_params())
+    if MOVES.moving:
+        print(f"walls moved as bench/params.json says: {MOVES.settings}")
+    else:
+        MOVES = None
     TREE = shapely.STRtree(FOOTPRINTS)
 
     notice = (f"{MODEL_LICENCE}. Made from: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; "
