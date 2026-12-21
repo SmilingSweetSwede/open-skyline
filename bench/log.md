@@ -284,3 +284,21 @@ neighbour stands against them. End: Göteborg 0.7617, Uppsala 0.6948.
 Every roof setting changed the score by less than 0.00001: what they
 change is not seen from the street. Trees agree worst (about 0.2), then
 houses (0.63 and 0.76); much of that is photos placed metres off.
+
+## MapAnything (Meta, Apache 2.0 weights): a trial in Göteborg
+
+Can it place the street photos better than Mapillary does? Run on the
+RTX 5060 Ti (16 GB: about 90 pictures at once, under a minute). Its
+cameras were laid on the map by the photos' GPS (scale, turn, shift), then
+the whole cloud moved onto the footprints' walls, and each photo scored
+(scripts/score.py) from Mapillary's place and from MapAnything's:
+
+  photos                          Mapillary  MapAnything+GPS  +walls
+  22 360° photos along a street     0.863        0.762         0.594
+  60 phone photos, 200 m street     0.435        0.415         0.368
+  (90 mixed photos of one block: no one scene at all, 15 m off)
+
+Headings agree with Mapillary's within 5-10°, but the places come out in
+the wrong order along the street and 6-12 m off, and the scale 0.8-1.5.
+Street photos metres apart, from different rides, are too far apart for
+it: it is made for pictures that overlap. Not used.
