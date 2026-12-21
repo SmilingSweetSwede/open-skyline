@@ -24,14 +24,10 @@ Each corner moves to where the two walls on either side of it meet, once
 moved. Where they run straight on (pieces of one wall), it moves by the
 mean of the two.
 """
-import json
-from pathlib import Path
-
 import numpy as np
 import shapely
 
-REPO = Path(__file__).resolve().parent.parent
-PARAMS = REPO / "bench" / "params.json"
+from settings import PARAMS, load
 DEFAULTS = {"share": 0.0, "inset": 0.0, "limit": 1.5}
 ON_LINE = 0.4        # metres off a measured wall that an edge may lie and still be on it
 SHARED = 0.3         # metres from another footprint within which a wall is shared with it
@@ -40,10 +36,7 @@ CORNER_MOST = 3.0    # times the move a corner may move at a sharp corner
 
 def params(path=PARAMS):
     """The wall moves in use: bench/params.json, or no move at all."""
-    found = dict(DEFAULTS)
-    if Path(path).exists():
-        found.update(json.loads(Path(path).read_text()).get("walls", {}))
-    return found
+    return dict(DEFAULTS, **load(path).get("walls", {}))
 
 
 class Walls:

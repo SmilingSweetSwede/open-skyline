@@ -88,6 +88,8 @@ import numpy as np
 import shapely
 from shapely.geometry.polygon import orient
 
+from settings import PARAMS, load, take_on
+
 REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "data"
 OUT = REPO / "out"
@@ -552,7 +554,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
     p.add_argument("--no-planes", action="store_true", help="simple shapes only: no planes where they fit badly, no spires, nothing standing on the roofs")
+    p.add_argument("--params", default=str(PARAMS), help="settings chosen by scripts/loop.py: its \"roofs\" section")
+    p.add_argument("--out", help="where to write the shapes, in place of out/<area>/roofs.json")
     args = p.parse_args()
+    import roofplanes
+    chosen = load(args.params).get("roofs", {})
+    take_on(chosen, sys.modules[__name__], roofplanes, *(sys.modules[m] for m in ("roofshapes",) if m in sys.modules))
+    if chosen:
+        print(f"settings from {args.params}: {chosen}")
 
     folder = SOURCE / args.area
     tiles = sorted((folder / "laser").glob("*.laz"))
@@ -596,12 +605,12 @@ def main():
               f"{sum(len(t.get('spires', [])) for t in tried if t)} spires on {sum(1 for t in tried if t and t.get('spires'))}")
         print(f"{sum(len(t.get('walls', [])) for t in tried if t)} walls and blocks on {sum(1 for t in tried if t and t.get('walls'))} roofs")
 
-    target = OUT / args.area / "roofs.json"
+    target = Path(args.out) if args.out else OUT / args.area / "roofs.json"
     target.write_text(json.dumps(roofs, separators=(",", ":")) + "\n")
     parts = [part for building in roofs for part in building]
     kinds = collections.Counter(part["type"] for part in parts)
     sure = np.array([part["confidence"] for part in parts])
-    print(f"{len(roofs)} buildings, to {target.relative_to(REPO)}")
+    print(f"{len(roofs)} buildings, to {target}")
     for kind, count in kinds.most_common():
         print(f"  {kind:8} {count:6}  {count / len(parts):5.1%}")
     print(f"confidence: median {np.median(sure):.2f}; {int((sure < 0.3).sum())} roofs under 0.3, "

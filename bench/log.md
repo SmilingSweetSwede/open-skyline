@@ -273,3 +273,14 @@ edge; decimetres at a wall are lost in that. The score can judge bigger
 things: roof shapes, heights, missing or extra houses. Next: let it look at
 the roofs as built (roofs.json) instead of the laser's surface, so the roof
 settings can be looped over.
+
+## Round 17: the loop over trees, walls and roofs
+
+The score now has four kinds: house, sky, ground, tree, and looks at the
+model as built (fitted roofs, rounded trees, moved walls). Start: Göteborg
+0.7605, Uppsala 0.6931. Kept: crowns at full height from 35 % of the way
+in (was 50 %), +0.0008; walls 0.25 m in from the footprint, where no
+neighbour stands against them. End: Göteborg 0.7617, Uppsala 0.6948.
+Every roof setting changed the score by less than 0.00001: what they
+change is not seen from the street. Trees agree worst (about 0.2), then
+houses (0.63 and 0.76); much of that is photos placed metres off.
