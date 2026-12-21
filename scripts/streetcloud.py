@@ -75,6 +75,10 @@ TURN_MOST = 3.0       # degrees it may be turned
 KEEP_SHARE = 0.2      # share of a ride's raised points that must lie on walls for it to be shown
 FIT_SLACK = 0.02      # share of points on walls a smaller move may lose against the best
 MODEL = "facebook/map-anything-apache"
+VIEWS_360 = [(-90, 15), (-90, 40), (90, 15), (90, 40)]   # degrees round from ahead, and up: the sides, high
+CUT_WIDE = 90.0       # degrees across a view cut from a 360° photo
+CUT_SIZE = (768, 576) # its pixels
+CAMERA_HEIGHT_360 = 2.0  # metres above the ground: on a helmet or a pole on a bike
 VOXEL = 0.1           # metres: the side of the cubes the photos' depths are woven in (weave)
 TRUNCATE = 0.8        # metres before and behind a surface that a depth counts towards it: neighbouring
                       # photos' depths of the same wall differ by 0.2 to 1 m
@@ -87,8 +91,8 @@ PIECE_LEAST = 2.0     # square metres: a photo's smaller pieces of wall are left
 COVER = 15            # pixels (of PAINT_PIXELS) across which gaps between a photo's points on a wall are closed
 SHARP = 20            # pixels per metre of wall in the painted picture, from the photos at full size
 FACING_LEAST = 0.35   # a photo is used for a wall only seen from in front of it, not along it
+DARKEST = 45          # a painted wall darker than this, as a mean of its colours, is left drawn
 HOUSE_KIND = 1        # Mapillary's reading of a pixel as a building (scripts/score.py HOUSE)
-SKY_LOWEST = 0.35     # share of the wall's height from the top in which pale grey is taken for sky
 PAINT_LEAST = 0.01    # share of a wall a further photo must add to be painted in
 WEIGHT_LEAST = 2.0    # photos that must have seen a spot for it to be woven
 WEAVE_FARTHEST = 18.0 # metres: depths further than this are left out of the weave
@@ -160,6 +164,84 @@ def prepare(args):
             views.append({"file": name, "id": q["id"], "lens": lens.tolist(), "pose": pose.tolist(), "by": q["by"]})
         (run / "views.json").write_text(json.dumps({"origin": origin, "views": views}))
     print(f"{len(spans)} runs of up to {CHUNK} photos in {folder.relative_to(REPO)}")
+
+
+def prepare_360(args):
+    """
+    A ride of 360° photos as ordinary ones: from each, VIEWS_360 views cut out sideways and
+    tilted up, where the upper storeys are that phone photos miss. Each view with its lens and
+    its pose, as prepare() gives them, and Mapillary's reading of it (kinds) cut the same way.
+    """
+    import cv2
+    from pyproj import Proj, Transformer
+    sys.path.insert(0, str(REPO / "scripts"))
+    from facades import CAMERA_HEIGHT, ground_heights, mapillary_photos, mapillary_token, picture
+    from score import kinds_seen
+
+    bbox = [float(v) for v in args.bbox.split(",")]
+    token = mapillary_token()
+    photos = sorted((q for q in mapillary_photos(bbox, None, token)
+                     if q["ride"] == args.ride and q["lens"] is None and q.get("held")), key=lambda q: q["time"])
+    to_grid = Transformer.from_crs(4326, "EPSG:3006", always_xy=True)
+    if args.within:
+        import shapely
+        w, s_, e, n = (float(v) for v in args.within.split(","))
+        box = shapely.box(*to_grid.transform(w, s_), *to_grid.transform(e, n))
+        photos = [q for q in photos if box.contains(shapely.Point(*to_grid.transform(q["lon"], q["lat"])))]
+    held = [cv2.Rodrigues(np.array(q["held"], float))[0] for q in photos]
+    photos = [(q, h) for q, h in zip(photos, held) if h[1, 2] < -0.7]
+    print(f"{len(photos)} 360° photos in the ride held upright")
+    if not photos:
+        return
+    tifs = sorted((SOURCE / args.area / "ground").glob("*.tif"))
+    cache = SOURCE / args.area / "panoramax"
+    folder = SOURCE / args.area / "streets" / args.ride
+    xy = np.array([to_grid.transform(q["lon"], q["lat"]) for q, _ in photos])
+    ground = ground_heights(tifs, xy[:, 0], xy[:, 1])
+    origin = [float(xy[:, 0].mean()), float(xy[:, 1].mean()), float(np.nanmedian(ground))]
+    focal = CUT_SIZE[0] / 2 / np.tan(np.radians(CUT_WIDE / 2))
+    lens = np.array([[focal, 0, CUT_SIZE[0] / 2], [0, focal, CUT_SIZE[1] / 2], [0, 0, 1.0]])
+    # The rays of a cut-out view, in the view's own frame (x right, y down, z ahead).
+    u, v = np.meshgrid(np.arange(CUT_SIZE[0]) + 0.5, np.arange(CUT_SIZE[1]) + 0.5)
+    rays = np.stack([(u - lens[0, 2]) / focal, (v - lens[1, 2]) / focal, np.ones_like(u)], axis=-1)
+    per_run = CHUNK // len(VIEWS_360) * len(VIEWS_360)
+    views, number = [], 0
+    for k, (q, h) in enumerate(photos):
+        whole = np.transpose(picture(q, cache), (1, 2, 0))[:, :, ::-1].copy()
+        kinds = kinds_seen(q, cache, token)
+        high, across = whole.shape[:2]
+        turn = np.radians(Proj("EPSG:3006").get_factors(q["lon"], q["lat"]).meridian_convergence)
+        onto_grid = np.array([[np.cos(turn), np.sin(turn), 0], [-np.sin(turn), np.cos(turn), 0], [0, 0, 1]])
+        for yaw, tilt in VIEWS_360:
+            # The view turned from the photo's ahead: first round (yaw), then up (tilt).
+            a, b = np.radians(yaw), np.radians(tilt)
+            round_ = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+            up = np.array([[1, 0, 0], [0, np.cos(b), -np.sin(b)], [0, np.sin(b), np.cos(b)]])
+            within = round_ @ up
+            d = rays @ within.T
+            lon = np.arctan2(d[..., 0], d[..., 2])
+            lat = np.arcsin(-d[..., 1] / np.linalg.norm(d, axis=-1))
+            mx = ((lon / (2 * np.pi) + 0.5) * across).astype(np.float32)
+            my = ((0.5 - lat / np.pi) * high).astype(np.float32)
+            run = folder / f"run{number // per_run:02d}"
+            run.mkdir(parents=True, exist_ok=True)
+            name = f"{number:04d}.jpg"
+            if not (run / name).exists():
+                cv2.imwrite(str(run / name), cv2.remap(whole, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP),
+                            [cv2.IMWRITE_JPEG_QUALITY, 95])
+                if kinds is not None:
+                    scale = kinds.shape[1] / across
+                    cv2.imwrite(str(run / f"{number:04d}.kinds.png"),
+                                cv2.remap(kinds, mx * scale, my * scale, cv2.INTER_NEAREST, borderMode=cv2.BORDER_WRAP))
+            pose = np.eye(4)
+            pose[:3, :3] = onto_grid @ h.T @ within
+            z = ground[k] if np.isfinite(ground[k]) else origin[2]
+            pose[:3, 3] = [xy[k, 0] - origin[0], xy[k, 1] - origin[1], z + CAMERA_HEIGHT_360 - origin[2]]
+            views.append((run, {"file": name, "id": q["id"], "lens": lens.tolist(), "pose": pose.tolist(), "by": q["by"]}))
+            number += 1
+    for run in dict.fromkeys(r for r, _ in views):
+        (run / "views.json").write_text(json.dumps({"origin": origin, "views": [v for r, v in views if r == run]}))
+    print(f"{number} views cut from {len(photos)} 360° photos, in {folder.relative_to(REPO)}")
 
 
 def infer(args):
@@ -679,7 +761,7 @@ def paint(args):
     code = code[order]
 
     walls, pictures, painted = [], [], 0
-    skipped = {"few points near": 0, "few points on it": 0, "no height": 0, "too little seen": 0}
+    skipped = {"few points near": 0, "few points on it": 0, "no height": 0, "too little seen": 0, "too dark": 0}
     shares = []
     for index in np.flatnonzero(shapely.intersects(footprints, shapely.box(west, south, east, north))):
         for polygon in polygons(footprints[index]):
@@ -783,6 +865,9 @@ def paint(args):
                     skipped["too little seen"] += 1
                     continue
                 picture = np.clip(picture, 0, 255).astype(np.uint8)
+                if np.median(picture[seen].mean(axis=1)) < DARKEST:
+                    skipped["too dark"] += 1   # in deep shadow or at dusk: the drawn wall looks better
+                    continue
                 rows, cols = tall, wide
                 # Small gaps: from round them (worked out small, it is slow at full size).
                 small = cv2.resize(picture, (cols // 4 + 1, rows // 4 + 1), interpolation=cv2.INTER_AREA)
@@ -932,18 +1017,19 @@ def point_glb(positions, colours):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("step", choices=("prepare", "infer", "build", "weave", "paint"))
+    p.add_argument("step", choices=("prepare", "prepare360", "infer", "build", "weave", "paint"))
     p.add_argument("--area", default="goteborg")
     p.add_argument("--bbox", help="west,south,east,north in WGS84 (prepare)")
     p.add_argument("--ride", required=True, action="append",
                    help="the ride as scripts/facades.py names it: m and Mapillary's sequence; may be given more than once")
     p.add_argument("--around", help="prepare: only the photos within --reach metres of this ride's way")
     p.add_argument("--reach", type=float, default=60.0)
+    p.add_argument("--within", help="prepare360: only the photos within this west,south,east,north box")
     args = p.parse_args()
     if args.step in ("build", "weave", "paint"):
         return {"build": build, "weave": weave, "paint": paint}[args.step](args)
     for ride in args.ride:
-        {"prepare": prepare, "infer": infer}[args.step](argparse.Namespace(**{**vars(args), "ride": ride}))
+        {"prepare": prepare, "prepare360": prepare_360, "infer": infer}[args.step](argparse.Namespace(**{**vars(args), "ride": ride}))
 
 
 if __name__ == "__main__":

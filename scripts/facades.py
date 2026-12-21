@@ -269,6 +269,7 @@ def mapillary_photos(bbox, sequence, token):
                 "url": item["thumb_2048_url"], "sharp": item.get("thumb_original_url") or item["thumb_2048_url"],
                 "licence": "CC-BY-SA-4.0", "by": (item.get("creator") or {}).get("username") or "unknown",
                 "ride": f"m{item.get('sequence')}", "via": "Mapillary", "size": [item.get("width"), item.get("height")],
+                "held": [float(v) for v in item.get("computed_rotation") or []] or None,
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(item.get("captured_at", 0) / 1000)),
             })
     return list({q["id"]: q for q in photos}.values())

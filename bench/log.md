@@ -418,3 +418,15 @@ cut by the eaves and by what stands in front. With the rhythm across only,
 strips of narrow windows were drawn where the photos show wide ones (two
 walls of seven clearly wrong); with both required, no wall qualified.
 Dropped: the drawn windows stay as they were.
+
+Night round 3 (point 4): 360° photos. Mapillary has 51 in the test block
+(two goteview rides of 2023, on a bike), Panoramax none. streetcloud.py
+prepare360 cuts four ordinary views from each (90° wide, to the left and
+right, tilted up 15° and 40°: the upper storeys phone photos miss), with
+the lens and pose from Mapillary's rotation of the 360° photo, and its
+reading (kinds) cut the same way; then infer and paint as before. One ride
+fits the walls (23 %), one not (0 %, left out). Walls painted: 36 (was 25),
+the new ones whole facades from the ground to the eaves. Walls darker than
+45 on average (deep shadow, dusk) are left drawn. The test block is now
+110 m larger to the north, where the 360° ride went
+(--bbox 11.90513,57.68413,11.91352,57.68962).
