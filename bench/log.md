@@ -361,3 +361,24 @@ one of 2025 (37 %). 11.2 million points, 142 MB. From above more facades
 are filled in; at street level rides of different years disagree by up to
 a metre and the facade shows twice, softly. Next: lay rides on each other
 where they see the same facade, not each on the walls alone.
+
+Fourth: woven into a surface (streetcloud.py weave, Open3D TSDF on the
+card, square by square). Done as is it came out in shreds: MapAnything's
+depth map does not lie where its points do (up to 0.5 m: its rays are not
+quite the lens's), and neighbouring photos of one run put the same wall
+0.2 to 1 m apart (median 0.2-0.4 m at 1-5 m between photos, 1.1 m at 11 m).
+Depths taken from the points and woven loosely (10 cm cubes, 0.8 m either
+side) give a closed but ragged, blurred surface. The photos' depths are
+not good enough for the shape.
+
+Fifth: the shape from the laser, the colour from the points
+(streetcloud.py paint, mesh.py --facades facades-street.npz,facades.npz
+--out goteborg-ma). For each wall of the footprints, the plane where most
+of the rides' points stand within 2 m of it; the points within 0.4 m of
+that plane colour the wall, photo by photo, the photo with most points on
+the wall first (averaged, the rides blurred each other). Small gaps filled
+from round them, large ones in the wall's colour. 37 walls painted (148
+more have points near but too few on them). Red brick and white windows
+where the drawn walls had beige plaster and invented windows. Still: a
+grey band under the eaves (sky and roof edge), blotches where no photo
+was near, and only walls along the photographed streets.

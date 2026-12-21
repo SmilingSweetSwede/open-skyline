@@ -75,6 +75,18 @@ TURN_MOST = 3.0       # degrees it may be turned
 KEEP_SHARE = 0.2      # share of a ride's raised points that must lie on walls for it to be shown
 FIT_SLACK = 0.02      # share of points on walls a smaller move may lose against the best
 MODEL = "facebook/map-anything-apache"
+VOXEL = 0.1           # metres: the side of the cubes the photos' depths are woven in (weave)
+TRUNCATE = 0.8        # metres before and behind a surface that a depth counts towards it: neighbouring
+                      # photos' depths of the same wall differ by 0.2 to 1 m
+PAINT_PIXELS = 10     # per metre of wall, painted from the points (paint)
+WALL_NEAR = 0.4       # metres before or behind the wall's plane a point may be and still be on it
+WALL_SEARCH = 2.0     # metres before or behind the laser's wall that the plane is looked for
+PAINT_SEEN = 0.15
+PAINT_LEAST = 0.01    # share of a wall a further photo must add to be painted in     # share of a wall the points must cover for it to be painted
+WEIGHT_LEAST = 2.0    # photos that must have seen a spot for it to be woven
+WEAVE_FARTHEST = 18.0 # metres: depths further than this are left out of the weave
+SMALLEST_PIECE = 2000 # triangles: smaller loose pieces of the woven surface are left out
+TRIANGLES_PER_SQUARE = 400000  # the woven surface, thinned to at most this many triangles a square
 
 
 def runs_of(folder):
@@ -153,7 +165,7 @@ def infer(args):
     model = None
     for run in runs_of(folder):
         target = run / "points.npz"
-        if target.exists():
+        if target.exists() and (run / "frames.npz").exists():
             continue
         if model is None:
             model = MapAnything.from_pretrained(MODEL).to("cuda")
@@ -168,6 +180,7 @@ def infer(args):
                             amp_dtype="bf16", apply_mask=True, mask_edges=True)
         poses = np.stack([f["camera_poses"][0].float().cpu().numpy() for f in found])
         points, colours, which, depths = [], [], [], []
+        frames = {"depth": [], "image": [], "lens": []}
         for n, f in enumerate(found):
             depth = f["depth_z"][0, ..., 0].float().cpu().numpy()
             sure = f["conf"][0].float().cpu().numpy()
@@ -181,8 +194,13 @@ def infer(args):
             colours.append((np.clip(f["img_no_norm"][0].cpu().numpy()[keep], 0, 1) * 255).astype(np.uint8))
             which.append(np.full(keep.sum(), n, np.int16))
             depths.append(depth[keep])
+            # The photo as MapAnything saw it: its depth (0 where left out), colours and lens, to weave surfaces from.
+            frames["depth"].append(np.where(keep, depth, 0).astype(np.float16))
+            frames["image"].append((np.clip(f["img_no_norm"][0].cpu().numpy(), 0, 1) * 255).astype(np.uint8))
+            frames["lens"].append(f["intrinsics"][0].float().cpu().numpy())
         np.savez_compressed(target, points=np.concatenate(points), colours=np.concatenate(colours),
                             which=np.concatenate(which), depths=np.concatenate(depths), poses=poses)
+        np.savez_compressed(run / "frames.npz", poses=poses, **{k: np.stack(v) for k, v in frames.items()})
         print(f"{run.name}: {len(views)} photos, {sum(len(p) for p in points)} points", flush=True)
         torch.cuda.empty_cache()
 
@@ -196,7 +214,9 @@ def fitted(found, given):
     turn = vt.T @ d @ u.T
     size = (s * np.diag(d)).sum() / ((a - ma) ** 2).sum()
     off = np.linalg.norm((size * (turn @ (a - ma).T)).T + mb - b, axis=1)
-    return lambda p: (size * (turn @ (p - ma).T)).T + mb, size, float(np.median(off))
+    matrix = np.eye(4)
+    matrix[:3, :3], matrix[:3, 3] = size * turn, mb - size * turn @ ma
+    return lambda p: (size * (turn @ (p - ma).T)).T + mb, size, float(np.median(off)), matrix
 
 
 def lay_ride(args):
@@ -237,11 +257,16 @@ def lay_ride(args):
         with np.load(run / "points.npz") as s:
             points, colours, which, poses = s["points"].astype(float), s["colours"], s["which"], s["poses"]
         # 1. On Mapillary's cameras, all at once.
-        move, size, off = fitted(poses, given)
+        move, size, off, matrix = fitted(poses, given)
         points = move(points) + [x0, y0, z0]
         photo = np.array(numbers[k])[which]
         mine = np.array([owner[g] == k for g in photo])
-        laid.append({"points": points[mine], "colours": colours[mine], "photo": photo[mine], "middle": middles[k]})
+        # Each photo this run owns: where its camera is, on the map (MapAnything's pose, laid as the run is).
+        onto_map = np.eye(4)
+        onto_map[:3, 3] = [x0, y0, z0]
+        cameras = {g: (run, n, onto_map @ matrix @ poses[n], size) for n, g in enumerate(numbers[k]) if owner[g] == k}
+        laid.append({"points": points[mine], "colours": colours[mine], "photo": photo[mine], "middle": middles[k],
+                     "cameras": cameras})
         print(f"{run.name}: cameras on Mapillary's within {off:.2f} m (size {size:.3f}); "
               f"{mine.mean():.0%} of its points from photos it is the middle of", flush=True)
 
@@ -323,11 +348,22 @@ def lay_ride(args):
         kept_points.append(p)
         kept_colours.append(r["colours"])
     points, colours = np.concatenate(kept_points), np.concatenate(kept_colours)
+    photo = np.concatenate([r["photo"] for r in laid])
     row, col = cells(points)
     raised = points[points[:, 2] - ground[row, col] > RAISED][::200, :2]
     share = on_walls(raised)
     print(f"the ride: {share:.0%} of its raised points within 0.5 m of a wall", flush=True)
-    return points, colours, credit, share
+    # The same shading for each photo's camera: from the map as laid to the map as moved.
+    frames = []
+    for r in laid:
+        for g, (run, n, pose, size) in r["cameras"].items():
+            dx, dy, degrees, lift, cx, cy = [float(np.interp(g, at, table[:, j])) for j in range(table.shape[1])]
+            t = np.radians(degrees)
+            shade = np.eye(4)
+            shade[:2, :2] = [[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]]
+            shade[:3, 3] = [cx + dx - (np.cos(t) * cx - np.sin(t) * cy), cy + dy - (np.sin(t) * cx + np.cos(t) * cy), -lift]
+            frames.append((run, n, shade @ pose, size))
+    return points, colours, credit, share, frames, photo
 
 
 def build(args):
@@ -338,7 +374,7 @@ def build(args):
     parts, tints, credit = [], [], set()
     for ride in args.ride:
         print(f"== {ride}", flush=True)
-        points, colours, whose, share = lay_ride(argparse.Namespace(**{**vars(args), "ride": ride}))
+        points, colours, whose, share, frames, _ = lay_ride(argparse.Namespace(**{**vars(args), "ride": ride}))
         if share < KEEP_SHARE:
             print(f"left out: too few of its points on walls to tell where it is")
             continue
@@ -425,6 +461,369 @@ def build(args):
           f"viewer/cesium.html?area={args.area}-street")
 
 
+def weave(args):
+    """
+    The rides' photos woven into one coloured surface (Open3D's TSDF): each photo's
+    depths, laid on the map as the points are, vote for where a surface is. Where
+    photos disagree a little, the surface lies between them, not twice.
+    """
+    import open3d as o3d
+    sys.path.insert(0, str(REPO / "scripts"))
+    from mesh import y_up
+    import pickle
+    import cv2
+    import open3d.core as o3c
+    cameras, credit, points, colours, _ = laid_rides(args)
+    around = points[::100]
+    middle = np.round(np.median(around, axis=0))
+    photos = {}
+    for run in dict.fromkeys(c[0] for c in cameras):
+        with np.load(run / "frames.npz") as f, np.load(run / "points.npz") as s:
+            photos[run] = {"image": f["image"], "lens": f["lens"], "poses": s["poses"],
+                           "points": s["points"], "which": s["which"]}
+
+    def depth_of(frame, k):
+        """
+        The photo's depth, from its points. MapAnything's own depth map does not lie
+        where its points do (its rays are not quite the lens's): the points are what is shown.
+        """
+        height, width = frame["image"].shape[1:3]
+        pose, lens = frame["poses"][k].astype(float), frame["lens"][k]
+        seen = (frame["points"][frame["which"] == k].astype(float) - pose[:3, 3]) @ pose[:3, :3]
+        u = np.round(lens[0, 0] * seen[:, 0] / seen[:, 2] + lens[0, 2]).astype(int)
+        v = np.round(lens[1, 1] * seen[:, 1] / seen[:, 2] + lens[1, 2]).astype(int)
+        ok = (u >= 0) & (u < width) & (v >= 0) & (v < height) & (seen[:, 2] > 0)
+        depth = np.full((height, width), np.inf, np.float32)
+        np.minimum.at(depth, (v[ok], u[ok]), seen[ok, 2].astype(np.float32))
+        depth[~np.isfinite(depth)] = 0
+        # Pixels left out between points that were kept: filled from their neighbours.
+        filled = cv2.morphologyEx(depth, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        return np.where(depth > 0, depth, filled)
+    seats = np.array([c[2][:3, 3] for c in cameras]) - middle
+    device = o3c.Device("CUDA:0") if o3c.cuda.is_available() else o3c.Device("CPU:0")
+
+    # Square by square, so the card's memory is enough: each from the photos taken near enough to see into it.
+    places, tints, corners, count = [], [], [], 0
+    keys = np.unique(np.floor((around[:, :2] - middle[:2]) / SQUARE).astype(int), axis=0)
+    for key in keys:
+        low = key * SQUARE
+        near = np.flatnonzero((seats[:, :2] > low - WEAVE_FARTHEST).all(axis=1)
+                              & (seats[:, :2] < low + SQUARE + WEAVE_FARTHEST).all(axis=1))
+        if not len(near):
+            continue
+        volume = o3d.t.geometry.VoxelBlockGrid(
+            attr_names=("tsdf", "weight", "color"), attr_dtypes=(o3c.float32, o3c.float32, o3c.float32),
+            attr_channels=((1), (1), (3)), voxel_size=VOXEL, block_resolution=16, block_count=50000, device=device)
+        for n in near:
+            run, k, pose, size = cameras[n]
+            frame = photos[run]
+            # The pose holds the size MapAnything's metres are scaled by: taken out of the turn, put into the depth.
+            cam = pose.copy()
+            cam[:3, :3] /= size
+            cam[:3, 3] -= middle
+            depth = o3d.t.geometry.Image(o3c.Tensor((depth_of(frame, k) * size).astype(np.float32))).to(device)
+            image = o3d.t.geometry.Image(o3c.Tensor(frame["image"][k].astype(np.float32) / 255)).to(device)
+            lens, seen_from = o3c.Tensor(frame["lens"][k].astype(np.float64)), o3c.Tensor(np.linalg.inv(cam))
+            blocks = volume.compute_unique_block_coordinates(depth, lens, seen_from, 1.0, WEAVE_FARTHEST)
+            volume.integrate(blocks, depth, image, lens, lens, seen_from, 1.0, WEAVE_FARTHEST, TRUNCATE / VOXEL)
+        piece = volume.extract_triangle_mesh(weight_threshold=WEIGHT_LEAST).to_legacy()
+        v, t = np.asarray(piece.vertices), np.asarray(piece.triangles)
+        if not len(t):
+            continue
+        inside = ((v[t].mean(axis=1)[:, :2] >= low) & (v[t].mean(axis=1)[:, :2] < low + SQUARE)).all(axis=1)
+        places.append(v)
+        tints.append(np.asarray(piece.vertex_colors))
+        corners.append(t[inside] + count)
+        count += len(v)
+        print(f"square {key}: {len(near)} photos, {inside.sum()} triangles", flush=True)
+        del volume
+    surface = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(np.concatenate(places)),
+                                        o3d.utility.Vector3iVector(np.concatenate(corners)))
+    surface.vertex_colors = o3d.utility.Vector3dVector(np.concatenate(tints))
+    surface.remove_unreferenced_vertices()
+    surface.merge_close_vertices(VOXEL / 10)
+    print(f"woven: {len(surface.triangles)} triangles", flush=True)
+    pieces, sizes, _ = surface.cluster_connected_triangles()
+    pieces, sizes = np.asarray(pieces), np.asarray(sizes)
+    surface.remove_triangles_by_mask(sizes[pieces] < SMALLEST_PIECE)
+    surface.remove_unreferenced_vertices()
+    print(f"without small loose pieces: {len(surface.triangles)} triangles", flush=True)
+
+    places = np.asarray(surface.vertices) + middle
+    tints = (np.clip(np.asarray(surface.vertex_colors), 0, 1) * 255).astype(np.uint8)
+    corners = np.asarray(surface.triangles)
+    frame = east_north_up(places)
+    enu = frame["enu"](places)
+    target = OUT / f"{args.area}-street" / "tiles3d"
+    target.mkdir(parents=True, exist_ok=True)
+    for old in target.glob("*.glb"):
+        old.unlink()
+    centre = enu[corners].mean(axis=1)
+    square = np.floor(centre[:, :2] / SQUARE).astype(int)
+    children = []
+    for key in np.unique(square, axis=0):
+        part = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(enu),
+                                         o3d.utility.Vector3iVector(corners[(square == key).all(axis=1)]))
+        part.vertex_colors = o3d.utility.Vector3dVector(tints / 255.0)
+        part.remove_unreferenced_vertices()
+        if len(part.triangles) > TRIANGLES_PER_SQUARE:
+            part = part.simplify_quadric_decimation(TRIANGLES_PER_SQUARE)
+        p = np.asarray(part.vertices)
+        name = f"w{key[0]}_{key[1]}.glb"
+        (target / name).write_bytes(surface_glb(y_up(p), (np.asarray(part.vertex_colors) * 255).round().astype(np.uint8),
+                                                np.asarray(part.triangles)))
+        low, high = p.min(axis=0), p.max(axis=0)
+        mid, half = (low + high) / 2, (high - low) / 2 + 0.01
+        children.append({"boundingVolume": {"box": [*mid, half[0], 0, 0, 0, half[1], 0, 0, 0, half[2]]},
+                         "geometricError": 0, "content": {"uri": name}})
+    write_tileset(args, target, frame, enu, places, children, credit,
+                  "Surface: woven from MapAnything (Meta, Apache 2.0) depths of photos by ")
+    print(f"{len(children)} squares of woven surface, to {target.relative_to(REPO)}")
+
+
+def laid_rides(args):
+    """
+    The rides that fit, laid on the map: each photo's camera, who took them, and
+    the points with their colours. Laying takes minutes: kept for the next time.
+    """
+    import pickle
+    laid = OUT / f"{args.area}-street" / "laid.pickle"
+    if laid.exists():
+        kept = pickle.loads(laid.read_bytes())
+        if kept["rides"] == args.ride:
+            return kept["cameras"], kept["credit"], kept["points"], kept["colours"], kept["photos"]
+    cameras, credit, points, colours, photos = [], set(), [], [], []
+    for ride in args.ride:
+        print(f"== {ride}", flush=True)
+        p, c, whose, share, frames, photo = lay_ride(argparse.Namespace(**{**vars(args), "ride": ride}))
+        if share < KEEP_SHARE:
+            print("left out: too few of its points on walls to tell where it is")
+            continue
+        cameras += frames
+        credit |= whose
+        points.append(p)
+        colours.append(c)
+        photos.append(photo + 100000 * len(photos))   # one number per photo, over all rides
+    points, colours, photos = np.concatenate(points), np.concatenate(colours), np.concatenate(photos)
+    laid.parent.mkdir(parents=True, exist_ok=True)
+    laid.write_bytes(pickle.dumps({"rides": args.ride, "cameras": cameras, "credit": credit,
+                                   "points": points, "colours": colours, "photos": photos}))
+    return cameras, credit, points, colours, photos
+
+
+def paint(args):
+    """
+    The laser's walls painted with the rides' points: every point that lies on a
+    wall (within WALL_NEAR of it) colours the wall there. The shape stays the
+    laser's; the photos, all of them together, give only the colour. Written as
+    out/<area>/facades-street.npz, for scripts/mesh.py --facades facades-street.npz.
+    """
+    import cv2
+    import rasterio
+    import shapely
+    from shapely.geometry.polygon import orient
+    sys.path.insert(0, str(REPO / "scripts"))
+    from mesh import polygons
+    from surface import ground_under, read_footprints
+    from wallcheck import WALL_SHORTEST
+    _, credit, points, colours, photos = laid_rides(args)
+    footprints, _ = read_footprints(OUT / args.area / "buildings.geojson", "EPSG:3006")
+    west, south = points[:, :2].min(axis=0) - 5
+    east, north = points[:, :2].max(axis=0) + 5
+    with rasterio.open(OUT / args.area / "surface.tif") as src:
+        window = rasterio.windows.from_bounds(west, south, east, north, src.transform).round_offsets().round_lengths()
+        surface = src.read(1, window=window)
+        grid = src.window_transform(window)
+    ground = ground_under(sorted((SOURCE / args.area / "ground").glob("*.tif")), "EPSG:3006", grid, surface.shape)
+
+    def at(raster, xy):
+        row = np.clip(((grid.f - xy[:, 1]) / -grid.e).astype(int), 0, raster.shape[0] - 1)
+        col = np.clip(((xy[:, 0] - grid.c) / grid.a).astype(int), 0, raster.shape[1] - 1)
+        return raster[row, col]
+
+    # The points, sorted into squares of BIN metres, to find those near a wall fast.
+    BIN = 2.0
+    key = np.floor((points[:, :2] - [west, south]) / BIN).astype(np.int64)
+    code = key[:, 0] * 100000 + key[:, 1]
+    order = np.argsort(code)
+    code = code[order]
+
+    walls, pictures, painted = [], [], 0
+    skipped = {"few points near": 0, "few points on it": 0, "no height": 0, "too little seen": 0}
+    shares = []
+    for index in np.flatnonzero(shapely.intersects(footprints, shapely.box(west, south, east, north))):
+        for polygon in polygons(footprints[index]):
+            ring = shapely.get_coordinates(orient(polygon, 1.0).exterior)
+            for a, b in zip(ring[:-1], ring[1:]):
+                long = float(np.hypot(*(b - a)))
+                if long < WALL_SHORTEST:
+                    continue
+                ahead = (b - a) / long
+                out = np.array([ahead[1], -ahead[0]])  # the outline goes round anticlockwise: outside is right
+                low = np.floor((np.minimum(a, b) - WALL_NEAR - [west, south]) / BIN).astype(int)
+                high = np.floor((np.maximum(a, b) + WALL_NEAR - [west, south]) / BIN).astype(int)
+                near = []
+                for i in range(low[0], high[0] + 1):
+                    first = np.searchsorted(code, i * 100000 + low[1])
+                    last = np.searchsorted(code, i * 100000 + high[1] + 1)
+                    near.append(order[first:last])
+                near = np.concatenate(near)
+                if len(near) < 200:
+                    skipped["few points near"] += 1
+                    continue
+                d = points[near, :2] - a
+                along, before = d @ ahead, d @ out
+                # The rides lie up to a metre or two off the laser's walls: the wall in the points is
+                # where most of them stand in one plane, within WALL_SEARCH of the laser's.
+                close = (along >= 0) & (along < long) & (np.abs(before) < WALL_SEARCH)
+                if close.sum() < 200:
+                    skipped["few points on it"] += 1
+                    continue
+                counts, edges = np.histogram(before[close], bins=np.arange(-WALL_SEARCH, WALL_SEARCH + 0.01, 0.1))
+                plane = edges[np.convolve(counts, np.ones(5), "same").argmax()] + 0.05
+                on = close & (np.abs(before - plane) < WALL_NEAR)
+                if on.sum() < 200:
+                    skipped["few points on it"] += 1
+                    continue
+                # From the ground at its lowest to the roof's edge at its highest, as scripts/mesh.py stands it.
+                spots = a + np.outer(np.linspace(0.05, 0.95, 20) * long, ahead)
+                bottom = float(np.nanmin(at(ground, spots + out * 0.5))) - 0.5
+                top = float(np.nanmax(at(surface, spots - out * 0.5)))
+                if not np.isfinite(top - bottom) or top - bottom < 2:
+                    skipped["no height"] += 1
+                    continue
+                rows, cols = int(np.ceil((top - bottom) * PAINT_PIXELS)), int(np.ceil(long * PAINT_PIXELS))
+                p = points[near[on]]
+                r = np.clip(((top - p[:, 2]) * PAINT_PIXELS).astype(int), 0, rows - 1)
+                c = np.clip((along[on] * PAINT_PIXELS).astype(int), 0, cols - 1)
+                inside = (p[:, 2] <= top) & (p[:, 2] >= bottom)
+                r, c, tint, whose = r[inside], c[inside], colours[near[on]][inside], photos[near[on]][inside]
+                # Photo by photo, the one with most points on the wall first (nearest, most from in front):
+                # each shows the wall sharp, while the rides, a few decimetres apart, would blur it.
+                picture = np.zeros((rows, cols, 3))
+                seen = np.zeros((rows, cols), bool)
+                numbers, counts = np.unique(whose, return_counts=True)
+                for number in numbers[np.argsort(-counts)]:
+                    mine = whose == number
+                    total = np.zeros((rows, cols, 3))
+                    count = np.zeros((rows, cols))
+                    np.add.at(total, (r[mine], c[mine]), tint[mine])
+                    np.add.at(count, (r[mine], c[mine]), 1)
+                    # Its picture, small gaps between its points closed, where no better photo has painted.
+                    has = cv2.morphologyEx((count > 0).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)).astype(bool)
+                    mean = total / np.maximum(count, 1)[..., None]
+                    filled = cv2.blur(mean, (3, 3)) / np.maximum(cv2.blur((count > 0).astype(float), (3, 3)), 1e-6)[..., None]
+                    mean = np.where((count > 0)[..., None], mean, filled)
+                    new = has & ~seen
+                    if new.sum() < PAINT_LEAST * new.size and seen.any():
+                        continue
+                    picture[new] = mean[new]
+                    seen |= new
+                shares.append(seen.mean())
+                if seen.mean() < PAINT_SEEN:
+                    skipped["too little seen"] += 1
+                    continue
+                picture = picture.astype(np.uint8)
+                # Small gaps: from round them. Large stretches no photo showed: the wall's own colour.
+                picture = cv2.inpaint(picture, (~seen).astype(np.uint8), 3, cv2.INPAINT_TELEA)
+                far = cv2.distanceTransform((~seen).astype(np.uint8), cv2.DIST_L2, 3) > PAINT_PIXELS * 0.5
+                picture[far] = np.median(picture[seen], axis=0).astype(np.uint8)
+                picture = np.where(far[..., None], cv2.GaussianBlur(picture, (0, 0), 3), picture)
+                walls.append((index, *a, *b, top, bottom, rows, cols))
+                pictures.append(picture.transpose(2, 0, 1).ravel())
+                painted += 1
+    target = OUT / args.area / "facades-street.npz"
+    notice = f"Facades: MapAnything (Meta, Apache 2.0) points from photos by {', '.join(sorted(credit))} via Mapillary, processed, CC BY SA 4.0"
+    np.savez_compressed(target, walls=np.array(walls, float), pixels=np.concatenate(pictures), notice=notice)
+    print(f"{painted} walls painted, to {target.relative_to(REPO)}; left plain: {skipped}; "
+          f"share seen, quartiles: {np.percentile(shares, [25, 50, 75]).round(2) if shares else '-'}")
+
+
+def east_north_up(points):
+    """Metres east, north and up from the points' middle, and where that middle is on the globe."""
+    from pyproj import Transformer
+    from mesh import ecef
+    to_lonlat = Transformer.from_crs("EPSG:3006", 4326, always_xy=True)
+    mx, my = points[:, :2].mean(axis=0)
+    mz = float(np.median(points[:, 2]))
+    lon0, lat0 = to_lonlat.transform(mx, my)
+    origin = ecef(lon0, lat0, mz)[0]
+    lo, la = np.radians(lon0), np.radians(lat0)
+    axes = np.array([[-np.sin(lo), np.cos(lo), 0],
+                     [-np.sin(la) * np.cos(lo), -np.sin(la) * np.sin(lo), np.cos(la)],
+                     [np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)]]).T
+
+    def enu(p):
+        lon, lat = to_lonlat.transform(p[:, 0], p[:, 1])
+        return (ecef(np.asarray(lon), np.asarray(lat), p[:, 2]) - origin) @ axes
+    transform = np.eye(4)
+    transform[:3, :3], transform[:3, 3] = axes, origin
+    return {"enu": enu, "transform": transform, "middle": [lon0, lat0, mz], "to_lonlat": to_lonlat}
+
+
+def write_tileset(args, target, frame, enu, points, children, credit, what):
+    """The tileset: the laser's model as its own tileset, and the street's squares beside it."""
+    to_lonlat = frame["to_lonlat"]
+    low, high = enu.min(axis=0), enu.max(axis=0)
+    middle, half = (low + high) / 2, (high - low) / 2 + 1
+    laser = json.loads((OUT / args.area / "tiles3d" / "tileset.json").read_text())
+    copyright = what + ", ".join(sorted(credit)) + " via Mapillary, CC BY-SA 4.0 | Laser model: " + laser["asset"].get("copyright", "")
+    # The laser's model is its own tileset, with its own place on the globe: the root here has none.
+    west, south = np.radians(to_lonlat.transform(points[:, 0].min() - 3000, points[:, 1].min() - 3000))
+    east, north = np.radians(to_lonlat.transform(points[:, 0].max() + 3000, points[:, 1].max() + 3000))
+    everywhere = {"region": [float(west), float(south), float(east), float(north), -100.0, 500.0]}
+    tileset = {
+        "asset": {"version": "1.1", "generator": "open-skyline streetcloud.py", "copyright": copyright,
+                  "extras": {"middle": frame["middle"]}},
+        "geometricError": 500,
+        "root": {
+            "boundingVolume": everywhere, "geometricError": 500, "refine": "ADD",
+            "children": [
+                {"boundingVolume": everywhere, "geometricError": 256,
+                 "content": {"uri": f"../../{args.area}/tiles3d/tileset.json"}},
+                {"boundingVolume": {"box": [*middle, half[0], 0, 0, 0, half[1], 0, 0, 0, half[2]]},
+                 "transform": frame["transform"].T.ravel().tolist(),
+                 "geometricError": 60, "refine": "ADD", "children": children},
+            ],
+        },
+    }
+    (target / "tileset.json").write_text(json.dumps(tileset))
+
+
+def surface_glb(positions, colours, triangles):
+    """A glTF of coloured triangles, shown as they are, without light, from both sides."""
+    import struct
+    places = positions.astype(np.float32)
+    rgba = np.full((len(colours), 4), 255, np.uint8)
+    rgba[:, :3] = colours
+    corners = triangles.astype(np.uint32)
+    binary = places.tobytes() + rgba.tobytes() + corners.tobytes()
+    document = {
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_materials_unlit"],
+        "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "materials": [{"extensions": {"KHR_materials_unlit": {}}, "doubleSided": True,
+                       "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0, "roughnessFactor": 1}}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 1}, "indices": 2, "mode": 4, "material": 0}]}],
+        "buffers": [{"byteLength": len(binary)}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": places.nbytes, "target": 34962},
+                        {"buffer": 0, "byteOffset": places.nbytes, "byteLength": rgba.nbytes, "byteStride": 4, "target": 34962},
+                        {"buffer": 0, "byteOffset": places.nbytes + rgba.nbytes, "byteLength": corners.nbytes, "target": 34963}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": len(places), "type": "VEC3",
+             "min": places.min(axis=0).tolist(), "max": places.max(axis=0).tolist()},
+            {"bufferView": 1, "componentType": 5121, "normalized": True, "count": len(rgba), "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5125, "count": corners.size, "type": "SCALAR"},
+        ],
+    }
+    text = json.dumps(document, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    return (struct.pack("<III", 0x46546C67, 2, 28 + len(text) + len(binary))
+            + struct.pack("<II", len(text), 0x4E4F534A) + text
+            + struct.pack("<II", len(binary), 0x004E4942) + binary)
+
+
 def point_glb(positions, colours):
     """
     A glTF of points, shown as they are, without light. Places are whole
@@ -466,7 +865,7 @@ def point_glb(positions, colours):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("step", choices=("prepare", "infer", "build"))
+    p.add_argument("step", choices=("prepare", "infer", "build", "weave", "paint"))
     p.add_argument("--area", default="goteborg")
     p.add_argument("--bbox", help="west,south,east,north in WGS84 (prepare)")
     p.add_argument("--ride", required=True, action="append",
@@ -474,8 +873,8 @@ def main():
     p.add_argument("--around", help="prepare: only the photos within --reach metres of this ride's way")
     p.add_argument("--reach", type=float, default=60.0)
     args = p.parse_args()
-    if args.step == "build":
-        return build(args)
+    if args.step in ("build", "weave", "paint"):
+        return {"build": build, "weave": weave, "paint": paint}[args.step](args)
     for ride in args.ride:
         {"prepare": prepare, "infer": infer}[args.step](argparse.Namespace(**{**vars(args), "ride": ride}))
 

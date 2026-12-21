@@ -704,6 +704,9 @@ def main():
                    help="one colour on walls without a photo, in place of drawn windows (scripts/walls.py)")
     p.add_argument("--drawn-facades", action="store_true",
                    help="use the facades drawn by scripts/facade_read.py (a trial) in place of the photos")
+    p.add_argument("--facades", default="facades.npz",
+                   help="the walls' pictures in out/<area>/, several with commas: where two picture one wall, the first wins")
+    p.add_argument("--out", help="write to out/<this>/tiles3d, not out/<area>/tiles3d (for trials)")
     args = p.parse_args()
     DRAWN_WALLS = not args.plain_walls
     DEPTH = args.levels
@@ -760,11 +763,16 @@ def main():
         print("no roofs.json: roofs follow the laser cells as they are (scripts/roofshapes.py makes it)")
     # The photos themselves (scripts/facades.py), or on request facades
     # drawn from what was read in them (scripts/facade_read.py, a trial).
-    facades = OUT / args.area / ("facades-drawn.npz" if args.drawn_facades else "facades.npz")
-    if facades.exists() and not args.no_facades:
-        with np.load(facades) as stored:
-            table, pixels = stored["walls"], stored["pixels"]
-            notice += " | " + str(stored["notice"])
+    names = ["facades-drawn.npz"] if args.drawn_facades else args.facades.split(",")
+    found = [OUT / args.area / name for name in names if (OUT / args.area / name).exists()]
+    if found and not args.no_facades:
+        tables, pixels = [], []
+        for facades in found:
+            with np.load(facades) as stored:
+                tables.append(stored["walls"])
+                pixels.append(stored["pixels"])
+                notice += " | " + str(stored["notice"])
+        table, pixels = np.concatenate(tables), np.concatenate(pixels)
         sizes = table[:, 7:9].astype(int)
         ends = np.concatenate([[0], np.cumsum(3 * sizes[:, 0] * sizes[:, 1])])
         FACADES = {
@@ -789,7 +797,7 @@ def main():
                     COLOUR_OF[i] = COLOUR_OF[j]
                     borrowed += 1
                     break
-        print(f"{len(table)} walls have a picture, from out/{args.area}/{facades.name}; "
+        print(f"{len(table)} walls have a picture, from {', '.join(f.name for f in found)}; "
               f"{borrowed} parts of houses without one take their house's colour")
 
     lean = OUT / args.area / "lean.json"
@@ -821,7 +829,7 @@ def main():
         [0.0, np.cos(rp), np.sin(rp)],
     ])
 
-    FOLDER = OUT / args.area / "tiles3d"
+    FOLDER = OUT / (args.out or args.area) / "tiles3d"
     if FOLDER.exists():
         shutil.rmtree(FOLDER)
     FOLDER.mkdir(parents=True)

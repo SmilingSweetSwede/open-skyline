@@ -159,6 +159,8 @@ Not every picture is of its wall. A photo placed a few metres wrong looks down t
 
 `scripts/streetcloud.py` gives one Mapillary ride to MapAnything (Meta, Apache 2.0 weights; `Dockerfile.mapanything`, on an NVIDIA card) with Mapillary's lens and pose for each photo, and gets a depth for every pixel. Each run of 60 photos is laid on Mapillary's cameras, lowered onto the laser's ground and moved onto the footprints' walls; the points are written as 3D Tiles beside the laser's model: `viewer/cesium.html?area=<area>-street`. A trial only: the map itself stays the laser's surface.
 
+`streetcloud.py weave` fuses the photos' depths into one surface (Open3D, MIT). The depths are not consistent enough between photos (0.2–1 m) for a good shape, so `streetcloud.py paint` does the opposite: the shape stays the laser's, and the points that lie on a wall give it its colour, photo by photo (`out/<area>/facades-street.npz`). Build with `scripts/mesh.py --facades facades-street.npz,facades.npz --out <area>-ma` (where two pictures are made for one wall, the first file wins).
+
 ### Walls nobody has photographed
 
 The rest would stand as blank boxes, and a town of blank boxes does not look like a town. So `scripts/mesh.py` draws them (`scripts/walls.py`) as most walls are built: storeys three metres high, a window every few metres, the same on every floor, in the house's colour where a photo has shown it. Nothing of it is measured but the wall's length and height. It says "a house with windows", not what this house looks like. Churches and towers (houses with a spire) get no windows. `--plain-walls` leaves the walls one colour.
