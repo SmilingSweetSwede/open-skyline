@@ -454,3 +454,9 @@ with --levels 6: cars, pallets, road marks and rock steps sharp where they
 were smudges. 68 MB for the block (53 MB at 0.2 m). Also from round 4:
 poles, signs and lamps let the laser through too and were widened into
 grey domes on the street; only crowns of 4 cells or more are widened now.
+
+Night round 6 (point 7): oblique aerial photos, looked for only. None
+found as open data for Göteborg: Göteborgs Stad publishes orthophotos
+(CC0, WMS orto_2025, 0.1 m) but no oblique photos; Lantmäteriet lists
+aerial photos, orthophotos and a surface model from aerial photos, no
+oblique product found. Nothing fetched.
