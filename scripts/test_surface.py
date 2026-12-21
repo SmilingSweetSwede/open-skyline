@@ -24,12 +24,13 @@ through[8:23, 8:23] = 0.5          # the laser goes through the tree and not the
 out = surface.rounded(rest, ground, through)
 
 results = [
-    check("the middle of the crown keeps its height", float(out[15, 15]), 30.0),
+    check("the middle of the crown keeps its height", round(float(out[15, 15]), 3), 30.0),
     check("the gap in the crown is closed", bool(out[14, 14] > 25.0), True),
-    check("the crown is lower at its edge, round on top", bool(out[10, 15] < out[12, 15] <= out[15, 15]), True),
+    check("the crown reaches out round its top, lower there, round on top", bool(10.0 < out[8, 15] < out[11, 15] <= out[15, 15]), True),
     check("but stands at its edge", bool(out[10, 15] >= 10.0 + 20.0 * surface.CROWN_FOOT), True),
+    check("and slopes down outside it", bool(10.0 < out[6, 15] < out[8, 15]), True),
     check("the shed is as measured", bool((out[30:36, 30:36] == 18.0).all()), True),
-    check("the ground is as measured", bool((out[:8] == 10.0).all()), True),
+    check("the ground is as measured", bool((out[:5] == 10.0).all()), True),
 ]
 print(f"{sum(results)} of {len(results)} ok")
 raise SystemExit(0 if all(results) else 1)

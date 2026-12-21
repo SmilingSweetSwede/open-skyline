@@ -430,3 +430,18 @@ the new ones whole facades from the ground to the eaves. Walls darker than
 45 on average (deep shadow, dusk) are left drawn. The test block is now
 110 m larger to the north, where the 360° ride went
 (--bbox 11.90513,57.68413,11.91352,57.68962).
+
+Night round 4 (point 5): trees. As built for the test block (--levels 5,
+2 m between corners) a crown was two or three corners: a cone. And the
+laser hits a crown's top in a few cells only and the ground between, so a
+tree 15 m high stood 3 m wide, a spire, with the aerial photo's edge of
+the crown (shadow, ground) smeared grey down it. Now, in surface.rounded():
+a crown's height is the median of 5×5 cells (twigs above it are not its
+top), it reaches 2 m out round the cells where its top was hit, its
+surface is evened out (Gaussian, 1 cell), and the two metres outside it
+slope down from its edge in place of a cliff. mesh.py gives a crown's edge
+the colour of the crown just inside (leafy_edges). Still one surface from
+the laser, nothing added on it. Score (Göteborg, held-out photos): agree
+0.7617 as before; tree 0.209 → 0.230, house 0.629 → 0.626, ground 0.873 →
+0.863. Looks: round crowns in place of grey spires. mesh.py --params takes
+another settings file, for trials.

@@ -104,7 +104,7 @@ from roofspires import EDGE as SPIRE_EDGE, distance as spire_distance
 from walls import drawn
 from settings import load, take_on
 from wallfit import Walls, params as wall_params
-from surface import CELL, close_gaps, ground_under, highest_per_cell, put_down, read_footprints, roofs_and_rest, rounded, seen_through
+from surface import CELL, close_gaps, crowns, ground_under, highest_per_cell, put_down, read_footprints, roofs_and_rest, rounded, seen_through
 
 REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "data"
@@ -139,7 +139,7 @@ A, F = 6378137.0, 1 / 298.257223563  # the WGS84 ellipsoid
 
 # Filled in by main() and read by the worker processes, which are forks of it.
 ROOF = REST = WHOLE = GROUND = TRANSFORM = CRS = TO_LONLAT = ORIGIN = AXES = TREE = FOLDER = None
-FOOTPRINTS = HEIGHTS = POINTS = PHOTOS = None
+FOOTPRINTS = HEIGHTS = POINTS = PHOTOS = TREES = None
 BOUNDS = None        # west, south, east, north of the area built
 SHAPES = None        # the roof shape of each part of each building, from scripts/roofshapes.py
 DRAWN_WALLS = True   # walls without a photo are drawn with windows; --plain-walls leaves them one colour
@@ -414,6 +414,33 @@ def photo(west, south, east, north, pixel):
     return image if image.any() else None
 
 
+def leafy_edges(image, west, north, pixel):
+    """
+    The aerial photo with each crown's edge in the crown's own colour. The slopes
+    round a crown (surface.rounded) stand on the photo's edge of the crown, where
+    it shows shadow, the ground beside and the trunk's side: drawn down the
+    slope, that is a grey cone. There the colour of the crown just inside is used.
+    """
+    tall, wide = image.shape[1:]
+    xs = west + (np.arange(wide) + 0.5) * pixel
+    ys = north - (np.arange(tall) + 0.5) * pixel
+    gx, gy = np.meshgrid(xs, ys)
+    row, col = cell_of(gx.ravel(), gy.ravel())
+    tree = TREES[row, col].reshape(tall, wide).astype(np.uint8)
+    if not tree.any():
+        return image
+    cells = max(int(round(CELL / pixel)), 1)
+    inner = cv2.erode(tree, np.ones((2 * cells + 1, 2 * cells + 1), np.uint8))
+    edge = cv2.dilate(tree, np.ones((4 * cells + 1, 4 * cells + 1), np.uint8)).astype(bool) & ~inner.astype(bool)
+    sigma = 1.5 / pixel
+    weight = cv2.GaussianBlur(inner.astype(np.float32), (0, 0), sigma)
+    colours = np.ascontiguousarray(image.transpose(1, 2, 0)).astype(np.float32)
+    inside = cv2.GaussianBlur(colours * inner[..., None], (0, 0), sigma) / np.maximum(weight, 1e-6)[..., None]
+    use = edge & (weight > 0.02)
+    colours[use] = inside[use]
+    return np.ascontiguousarray(np.clip(colours, 0, 255).astype(np.uint8).transpose(2, 0, 1))
+
+
 def without_houses(image, west, north, pixel):
     """
     The aerial photo as the ground should show it: where it shows a house
@@ -619,6 +646,8 @@ def square(level, west, south, children=None):
     uv = np.column_stack([(shown[:, 0] - photo_west) / (photo_east - photo_west),
                           (photo_north - shown[:, 1]) / (photo_north - photo_south)]).astype(np.float32)
     picture = photo(photo_west, photo_south, photo_east, photo_north, pixel)
+    if picture is not None and TREES is not None:
+        picture = leafy_edges(picture, photo_west, photo_north, pixel)
     if picture is not None and houses and LEAN is not None:
         ground = without_houses(picture, photo_west, photo_north, pixel)
         if ground is not None:
@@ -692,7 +721,7 @@ def entry(tile):
 
 def main():
     global ROOF, REST, WHOLE, GROUND, TRANSFORM, CRS, TO_LONLAT, ORIGIN, AXES, TREE, FOLDER
-    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES, ROOF_COLOURS, LEAN, DRAWN_WALLS, MOVES
+    global FOOTPRINTS, HEIGHTS, POINTS, PHOTOS, DEPTH, FACADES, BOUNDS, SHAPES, ROOF_COLOURS, LEAN, DRAWN_WALLS, MOVES, TREES
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--area", default="uppsala")
     p.add_argument("--bbox", help="west,south,east,north in WGS84: build only this part of the area")
@@ -707,6 +736,7 @@ def main():
     p.add_argument("--facades", default="facades.npz",
                    help="the walls' pictures in out/<area>/, several with commas: where two picture one wall, the first wins")
     p.add_argument("--out", help="write to out/<this>/tiles3d, not out/<area>/tiles3d (for trials)")
+    p.add_argument("--params", help="settings to use in place of bench/params.json (for trials)")
     args = p.parse_args()
     DRAWN_WALLS = not args.plain_walls
     DEPTH = args.levels
@@ -733,8 +763,10 @@ def main():
     ROOF, REST = roofs_and_rest(surface, TRANSFORM, GROUND, FOOTPRINTS, down)
     # The trees as scripts/loop.py has chosen to round them (bench/params.json, "ground").
     import surface as surface_module
-    take_on(load().get("ground"), surface_module)
-    REST = rounded(REST, GROUND, seen_through(tiles, TRANSFORM, surface.shape))
+    take_on((load(args.params) if args.params else load()).get("ground"), surface_module)
+    through = seen_through(tiles, TRANSFORM, surface.shape)
+    TREES = crowns(REST, GROUND, through)
+    REST = rounded(REST, GROUND, through)
     WHOLE = np.where(np.isnan(surface) | (down & np.isfinite(GROUND)), GROUND, surface)
     POINTS = shapely.get_coordinates(shapely.point_on_surface(FOOTPRINTS))
     measured = OUT / args.area / "wallcheck.json"

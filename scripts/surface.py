@@ -98,6 +98,10 @@ LEAFY = 0.15         # share of the hits round a cell that went on through: more
 LEAF_AROUND = 5      # cells: the side of the square that share is counted in
 CROWN = 4            # cells in from a crown's edge where it has its full height
 CROWN_FOOT = 0.6     # share of its height a crown keeps at its very edge
+CROWN_WIDEN = 2      # cells a crown reaches out round the cells where the laser hit its top
+CROWN_SOFT = 1.0     # cells: how far a crown's surface is evened out (a Gaussian's spread)
+CROWN_EVEN = 5       # cells across which a crown's height is evened out (a median)
+CROWN_SKIRT = (0.45, 0.15)  # share of its edge's height the cells one and two metres outside a crown are raised to
 CROWN_TOP = 0.5      # share of the way in from its edge where a crown has its full height
 CLUTTER = 2          # cells: what is no wider than twice this is clutter, not a tree
 CLUTTER_HEIGHT = 0.5 # metres above ground below which nothing is cleared
@@ -228,6 +232,18 @@ def rounded(rest, ground, through):
     whole = np.ones((3, 3), np.uint8)
     above = np.maximum(above, cv2.erode(cv2.dilate(above, whole), whole))
     tree = ((above > TREE_LOWEST) & (through > LEAFY)).astype(np.uint8)
+    # A crown's top as the laser hit it is a few twigs higher than the rest: one cell high
+    # in the middle, it is a spire. The crown's height is that of most of it round each cell.
+    above = np.where(tree > 0, np.maximum(cv2.medianBlur(above, CROWN_EVEN), TREE_LOWEST), above)
+    # At one or two hits a square metre, the laser finds a crown's top in a few cells only and
+    # the ground beside: a tree twenty metres high stands three wide, a spire. A crown reaches
+    # out round where its top was hit, by CROWN_WIDEN cells, as high as its top there.
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * CROWN_WIDEN + 1, 2 * CROWN_WIDEN + 1))
+    wide = cv2.dilate(tree, disc)
+    widened = cv2.dilate(np.where(tree > 0, above, 0).astype(np.float32), disc)
+    grow = (wide > 0) & (tree == 0) & (widened > above)
+    above = np.where(grow, widened, above)
+    tree = wide
     inside = cv2.distanceTransform(tree, cv2.DIST_L2, 5)
     # How far in the middle of this crown is: a small tree is rounded over its own width.
     reach = 2 * CROWN + 1
@@ -235,7 +251,32 @@ def rounded(rest, ground, through):
     # Full height over the inner half of the crown, falling off steeply to its edge: a crown is round on top.
     share = np.sqrt(np.clip(inside / np.maximum(CROWN_TOP * middle, 1.0), 0.0, 1.0))
     share = np.maximum(share, CROWN_FOOT)
-    return np.where(tree > 0, ground + above * share, rest).astype(np.float32)
+    crown = (above * share).astype(np.float32)
+    # Evened out, the crown is one rounded thing, not a cluster of steps a metre apart.
+    crown = np.where(tree > 0, cv2.GaussianBlur(crown, (0, 0), CROWN_SOFT), crown)
+    out = np.where(tree > 0, ground + crown, rest).astype(np.float32)
+    # Round the crown's edge outward too: without, it stands as a cliff down to the ground, and
+    # the aerial photo's edge of the crown is smeared down it. The cells just outside it slope
+    # down from it, as far as the crown hangs out over its trunk; a cell standing higher keeps its height.
+    crown = np.where(tree > 0, out - ground, 0.0).astype(np.float32)
+    outside = cv2.distanceTransform((tree == 0).astype(np.uint8), cv2.DIST_L2, 5)
+    for reach, keep in enumerate(CROWN_SKIRT, start=1):
+        size = 2 * reach + 1
+        near = cv2.dilate(crown, np.ones((size, size), np.uint8))
+        ring = (tree == 0) & (outside <= reach + 0.5) & (outside > reach - 0.5)
+        lifted = ground + near * keep
+        out = np.where(ring & (lifted > out), lifted, out)
+    return out.astype(np.float32)
+
+
+def crowns(rest, ground, through):
+    """Where rounded() takes the surface for a tree, as a mask."""
+    above = np.nan_to_num(rest - ground, nan=0.0).astype(np.float32)
+    whole = np.ones((3, 3), np.uint8)
+    above = np.maximum(above, cv2.erode(cv2.dilate(above, whole), whole))
+    tree = ((above > TREE_LOWEST) & (through > LEAFY)).astype(np.uint8)
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * CROWN_WIDEN + 1, 2 * CROWN_WIDEN + 1))
+    return cv2.dilate(tree, disc).astype(bool)
 
 
 def highest_around(values):
