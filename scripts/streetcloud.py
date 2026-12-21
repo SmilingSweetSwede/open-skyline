@@ -83,7 +83,11 @@ WALL_NEAR = 0.4       # metres before or behind the wall's plane a point may be 
 WALL_SEARCH = 2.0     # metres before or behind the laser's wall that the plane is looked for
 PAINT_SEEN = 0.3      # share of a wall the points must cover for it to be painted: less, and it is
                       # drawn (scripts/walls.py), in the colour the photos give its house
-PIECE_LEAST = 1.0     # square metres: a photo's smaller pieces of wall are left out
+PIECE_LEAST = 2.0     # square metres: a photo's smaller pieces of wall are left out
+COVER = 15            # pixels (of PAINT_PIXELS) across which gaps between a photo's points on a wall are closed
+SHARP = 20            # pixels per metre of wall in the painted picture, from the photos at full size
+FACING_LEAST = 0.35   # a photo is used for a wall only seen from in front of it, not along it
+HOUSE_KIND = 1        # Mapillary's reading of a pixel as a building (scripts/score.py HOUSE)
 SKY_LOWEST = 0.35     # share of the wall's height from the top in which pale grey is taken for sky
 PAINT_LEAST = 0.01    # share of a wall a further photo must add to be painted in
 WEIGHT_LEAST = 2.0    # photos that must have seen a spot for it to be woven
@@ -630,8 +634,30 @@ def paint(args):
     from surface import ground_under, read_footprints
     from walls import drawn
     from wallcheck import WALL_SHORTEST
-    _, credit, points, colours, photos = laid_rides(args)
+    cameras, credit, points, colours, photos = laid_rides(args)
     footprints, _ = read_footprints(OUT / args.area / "buildings.geojson", "EPSG:3006")
+    # Each photo by its number (as in photos): its camera on the map, its lens at full size, its file.
+    rides = list(dict.fromkeys(run.parent.name for run, *_ in cameras))
+    views_of, cams = {}, {}
+    for run, n, pose, size in cameras:
+        if run not in views_of:
+            views_of[run] = json.loads((run / "views.json").read_text())["views"]
+        view = views_of[run][n]
+        number = int(view["file"][:4]) + 100000 * rides.index(run.parent.name)
+        cams[number] = (run / view["file"], pose[:3, :3] / size, pose[:3, 3].copy(), np.array(view["lens"]))
+    kept = {}
+
+    def photo_of(number):
+        """The photo at full size, Mapillary's reading of it, and where it was taken from."""
+        if number not in kept:
+            if len(kept) > 30:
+                kept.pop(next(iter(kept)))
+            path, turn, seat, lens = cams[number]
+            image = cv2.imread(str(path))
+            kinds = path.with_suffix(".kinds.png")
+            kinds = cv2.imread(str(kinds), cv2.IMREAD_GRAYSCALE) if kinds.exists() else None
+            kept[number] = (None if image is None else cv2.cvtColor(image, cv2.COLOR_BGR2RGB), kinds, turn, seat, lens)
+        return kept[number]
     west, south = points[:, :2].min(axis=0) - 5
     east, north = points[:, :2].max(axis=0) + 5
     with rasterio.open(OUT / args.area / "surface.tif") as src:
@@ -697,53 +723,78 @@ def paint(args):
                     skipped["no height"] += 1
                     continue
                 rows, cols = int(np.ceil((top - bottom) * PAINT_PIXELS)), int(np.ceil(long * PAINT_PIXELS))
+                tall, wide = rows * SHARP // PAINT_PIXELS, cols * SHARP // PAINT_PIXELS
                 p = points[near[on]]
                 r = np.clip(((top - p[:, 2]) * PAINT_PIXELS).astype(int), 0, rows - 1)
                 c = np.clip((along[on] * PAINT_PIXELS).astype(int), 0, cols - 1)
                 inside = (p[:, 2] <= top) & (p[:, 2] >= bottom)
-                r, c, tint, whose = r[inside], c[inside], colours[near[on]][inside], photos[near[on]][inside]
-                # Photo by photo, the one with most points on the wall first (nearest, most from in front):
-                # each shows the wall sharp, while the rides, a few decimetres apart, would blur it.
-                picture = np.zeros((rows, cols, 3))
-                seen = np.zeros((rows, cols), bool)
+                r, c, whose = r[inside], c[inside], photos[near[on]][inside]
+                # The wall, a spot per pixel of the picture, where the points say its plane is.
+                across = (np.arange(wide) + 0.5) / SHARP
+                down = (np.arange(tall) + 0.5) / SHARP
+                spots = np.empty((tall, wide, 3))
+                spots[..., :2] = a + np.multiply.outer(across, ahead)[None] + out * plane
+                spots[..., 2] = (top - down)[:, None]
+                # Photo by photo, the one with most points on the wall first (nearest, most from in front).
+                # The points say where this photo sees the wall and nothing in front of it; the colour is
+                # then taken from the photo itself at full size, where Mapillary reads it as a building.
+                picture = np.zeros((tall, wide, 3))
+                seen = np.zeros((tall, wide), bool)
                 numbers, counts = np.unique(whose, return_counts=True)
                 for number in numbers[np.argsort(-counts)]:
+                    if number not in cams:
+                        continue
                     mine = whose == number
-                    total = np.zeros((rows, cols, 3))
-                    count = np.zeros((rows, cols))
-                    np.add.at(total, (r[mine], c[mine]), tint[mine])
-                    np.add.at(count, (r[mine], c[mine]), 1)
-                    # Its picture, small gaps between its points closed, where no better photo has painted.
-                    has = cv2.morphologyEx((count > 0).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)).astype(bool)
-                    mean = total / np.maximum(count, 1)[..., None]
-                    filled = cv2.blur(mean, (3, 3)) / np.maximum(cv2.blur((count > 0).astype(float), (3, 3)), 1e-6)[..., None]
-                    mean = np.where((count > 0)[..., None], mean, filled)
-                    # Sky behind the eaves, seen through the wall's plane: pale and grey, high on the wall.
-                    hsv = cv2.cvtColor(np.clip(mean, 0, 255).astype(np.uint8)[None].reshape(rows, cols, 3), cv2.COLOR_RGB2HSV)
-                    sky = (hsv[..., 2] > 170) & (hsv[..., 1] < 40)
-                    sky[int(rows * SKY_LOWEST):] = False
+                    count = np.zeros((rows, cols), np.uint8)
+                    count[r[mine], c[mine]] = 1
+                    # Where the points are, roughly: the edges are drawn by Mapillary's reading, not by them.
+                    has = cv2.dilate(cv2.morphologyEx(count, cv2.MORPH_CLOSE, np.ones((COVER, COVER), np.uint8)),
+                                     np.ones((5, 5), np.uint8))
+                    has = cv2.resize(has, (wide, tall), interpolation=cv2.INTER_NEAREST).astype(bool)
+                    image, kinds, turn, seat, lens = photo_of(number)
+                    if image is None:
+                        continue
+                    seen_from = (spots - seat) @ turn
+                    depth = seen_from[..., 2]
+                    u = (lens[0, 0] * seen_from[..., 0] / np.maximum(depth, 1e-3) + lens[0, 2]).astype(np.float32)
+                    v = (lens[1, 1] * seen_from[..., 1] / np.maximum(depth, 1e-3) + lens[1, 2]).astype(np.float32)
+                    facing = -((spots[..., :2] - seat[:2]) @ out) / np.linalg.norm(spots - seat, axis=-1)
+                    ok = (has & (depth > NEAREST) & (u >= 0) & (u < image.shape[1] - 1) & (v >= 0)
+                          & (v < image.shape[0] - 1) & (facing > FACING_LEAST))
+                    if kinds is not None:
+                        ok &= cv2.remap(kinds, u, v, cv2.INTER_NEAREST, borderValue=0) == HOUSE_KIND
+                    colour = cv2.remap(image, u, v, cv2.INTER_LINEAR).astype(float)
+                    # Photos are lit and exposed each their own way: brought to the colours painted already.
+                    both = ok & seen
+                    if both.sum() > 400:
+                        gain = np.median(picture[both], axis=0) / np.maximum(np.median(colour[both], axis=0), 1)
+                        colour *= np.clip(gain, 0.75, 1.33)
                     # Only what this photo adds in pieces of its own, not crumbs round what is painted already.
-                    new = (has & ~seen & ~sky).astype(np.uint8)
-                    pieces, label, stats, _ = cv2.connectedComponentsWithStats(new, connectivity=4)
-                    big = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] >= PIECE_LEAST * PAINT_PIXELS ** 2)
+                    new = (ok & ~seen).astype(np.uint8)
+                    _, label, stats, _ = cv2.connectedComponentsWithStats(new, connectivity=4)
+                    big = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] >= PIECE_LEAST * SHARP ** 2)
                     new = np.isin(label, big[big > 0])
                     if new.sum() < PAINT_LEAST * new.size:
                         continue
-                    picture[new] = mean[new]
+                    picture[new] = colour[new]
                     seen |= new
                 shares.append(seen.mean())
                 if seen.mean() < PAINT_SEEN:
                     skipped["too little seen"] += 1
                     continue
-                picture = picture.astype(np.uint8)
-                # Small gaps: from round them. Large stretches no photo showed: the wall's own colour.
-                picture = cv2.inpaint(picture, (~seen).astype(np.uint8), 3, cv2.INPAINT_TELEA)
+                picture = np.clip(picture, 0, 255).astype(np.uint8)
+                rows, cols = tall, wide
+                # Small gaps: from round them (worked out small, it is slow at full size).
+                small = cv2.resize(picture, (cols // 4 + 1, rows // 4 + 1), interpolation=cv2.INTER_AREA)
+                hole = cv2.resize((~seen).astype(np.uint8), (cols // 4 + 1, rows // 4 + 1), interpolation=cv2.INTER_NEAREST)
+                small = cv2.inpaint(small, hole, 3, cv2.INPAINT_TELEA)
+                picture = np.where(seen[..., None], picture, cv2.resize(small, (cols, rows), interpolation=cv2.INTER_LINEAR))
                 # Large stretches no photo showed: drawn as scripts/mesh.py draws walls without a photo
                 # (scripts/walls.py), in the colour the photos give this one, the seam softened.
                 colour = np.median(picture[seen], axis=0)
                 plan = cv2.resize(drawn(long, top - bottom, colour).transpose(1, 2, 0), (cols, rows),
                                   interpolation=cv2.INTER_NEAREST)
-                blend = np.clip(cv2.distanceTransform((~seen).astype(np.uint8), cv2.DIST_L2, 3) / (PAINT_PIXELS * 0.5), 0, 1)
+                blend = np.clip(cv2.distanceTransform((~seen).astype(np.uint8), cv2.DIST_L2, 3) / (SHARP * 0.5), 0, 1)
                 picture = (picture * (1 - blend[..., None]) + plan * blend[..., None]).astype(np.uint8)
                 walls.append((index, *a, *b, top, bottom, rows, cols))
                 pictures.append(picture.transpose(2, 0, 1).ravel())

@@ -396,3 +396,16 @@ same streets did not paint more walls: the photos see mostly the lowest
 floors and the streets' own walls. Still: a pale band where a photo saw
 the sky past the eaves below the top third; doors and dark shop windows at
 street level partly drawn over.
+
+Night round 1 (points 1 and 2 of the list): walls painted from the photos
+themselves at 2048 px, not from MapAnything's 518 px points. The points
+now only say where a photo sees the wall with nothing in front (gaps
+closed over 1.5 m); the colour is sampled from the full photo by the laid
+camera, and only where Mapillary's reading of the photo says building
+(scripts/streetkinds.py fetches it: 663 of 831 photos; cars, trees,
+people, sky are not building). Photos lit differently are brought to the
+colours painted already (gain on the overlap). Only photos seeing the wall
+within 70° of straight on (0.25 gave more sheared walls, 0.5 too few).
+25 walls painted, about four times sharper: bricks, window bars, drain
+pipes. Still: a patchwork where many photos meet, walls with balconies
+sheared (a flat wall is assumed).
