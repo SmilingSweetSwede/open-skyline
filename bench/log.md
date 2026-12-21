@@ -302,3 +302,30 @@ Headings agree with Mapillary's within 5-10°, but the places come out in
 the wrong order along the street and 6-12 m off, and the scale 0.8-1.5.
 Street photos metres apart, from different rides, are too far apart for
 it: it is made for pictures that overlap. Not used.
+
+## MapAnything, second trial: used as it is meant to be, on a chosen ride
+
+The first trial was wrong in three ways: photos of many rides mixed, the
+model left to guess every camera, and its cloud laid on the map by the
+first camera alone. MapAnything takes each photo's lens and pose as input
+and then works out the depth of every pixel; Mapillary has both.
+
+What there is (Mapillary; gap = metres to the next photo of the same ride):
+  Göteborg  17,254 phone photos in 218 rides, gap median 6.2 m, a quarter under 3.8 m
+             2,342 fisheye in 18 rides; 1,410 360° in 7 rides, gap 11 m
+  Uppsala   18,518 phone photos in 277 rides, gap median 6.6 m, a quarter under 3.9 m
+            (and Panoramax: 4,548 360° photos, gap 10 m)
+Many rides are blurred, into the sun, or through parks: a ride has to be
+chosen (sharp, a street with houses on both sides).
+
+One dashboard-camera ride of 2025, 60 photos over 220 m, lens and pose
+from Mapillary, 34 s on the RTX 5060 Ti (13 GB):
+  - MapAnything's cameras agree with Mapillary's to 0.2-0.5 m and under 1°
+    (all cameras fitted, size 0.98). Without poses given: 15 m off.
+  - The camera's height comes out of it: 1.0 m here, not the 2 m taken.
+  - Facades come out as thin straight lines along the footprints. Points
+    3 m up or more: 14 % within 0.5 m of a wall as Mapillary places the
+    ride; 35 % (60 % within 1 m) once the cloud is moved 3.5 m and turned
+    3.4° onto the footprints. Mapillary's own cloud from phone photos: 9 %.
+So phone rides can measure walls after all, and every pixel has a depth
+and a colour: 5.5 million points for this street.
