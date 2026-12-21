@@ -351,3 +351,13 @@ the smears are gone. Ground by the lowest point per square of open ground.
 The ride: 28 % of raised points within 0.5 m of a wall (8-21 % as
 Mapillary places it); 8.2 million points at 7 cm, 104 MB (was 266 MB)
 with positions stored as 16-bit numbers and a coarse level for afar.
+
+Third build: more rides round the same streets (streetcloud.py --around, a
+ride cut in pieces where it leaves and comes back). Four more rides found,
+sharp, upright, past the test street; two fit the walls too badly to tell
+where they are (11 % and 0 % of raised points within 0.5 m) and are left out
+(at least 20 % needed). Kept: the 2025 ride (28 %), one of 2018 (23 %) and
+one of 2025 (37 %). 11.2 million points, 142 MB. From above more facades
+are filled in; at street level rides of different years disagree by up to
+a metre and the facade shows twice, softly. Next: lay rides on each other
+where they see the same facade, not each on the walls alone.

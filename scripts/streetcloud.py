@@ -59,6 +59,8 @@ OUT = REPO / "out"
 
 CHUNK = 60            # photos MapAnything works on at once: about 13 GB on the card
 OVERLAP = 10          # photos two runs share
+GAP = 20.0            # metres between two photos beyond which the ride is in two pieces
+FEWEST = 15           # photos a piece needs
 NEAREST = 3.0         # metres from its camera that a pixel must be: closer is the car, the bonnet, the hand
 FARTHEST = 25.0       # metres: further, the depth is too rough
 RAISED = 3.0          # metres above the ground: points higher are on walls, mostly
@@ -70,6 +72,7 @@ COARSE_CELL = 0.3     # metres: the same, for the squares seen from afar
 COARSE_SQUARE = 120.0 # metres: their side
 MOVE_MOST = 5.0       # metres a run may be moved onto the walls, each way
 TURN_MOST = 3.0       # degrees it may be turned
+KEEP_SHARE = 0.2      # share of a ride's raised points that must lie on walls for it to be shown
 FIT_SLACK = 0.02      # share of points on walls a smaller move may lose against the best
 MODEL = "facebook/map-anything-apache"
 
@@ -89,6 +92,13 @@ def prepare(args):
               if q["ride"] == args.ride and q["lens"] and q["lens"]["kind"] == "perspective"]
     photos.sort(key=lambda q: q["time"])
     to_grid = Transformer.from_crs(4326, "EPSG:3006", always_xy=True)
+    if args.around:
+        # Only where it passes another ride: its photos round that ride's way, the rest left out.
+        import shapely
+        other = sorted((q for q in mapillary_photos(bbox, None, mapillary_token()) if q["ride"] == args.around),
+                       key=lambda q: q["time"])
+        way = shapely.LineString([to_grid.transform(q["lon"], q["lat"]) for q in other]).buffer(args.reach)
+        photos = [q for q in photos if way.contains(shapely.Point(*to_grid.transform(q["lon"], q["lat"])))]
     tifs = sorted((SOURCE / args.area / "ground").glob("*.tif"))
     cache = SOURCE / args.area / "panoramax"
     folder = SOURCE / args.area / "streets" / args.ride
@@ -101,12 +111,17 @@ def prepare(args):
     xy = np.array([to_grid.transform(q["lon"], q["lat"]) for q, _ in usable])
     ground = ground_heights(tifs, xy[:, 0], xy[:, 1])
     origin = [float(xy[:, 0].mean()), float(xy[:, 1].mean()), float(np.nanmedian(ground))]
-    starts = list(range(0, max(len(usable) - OVERLAP, 1), CHUNK - OVERLAP))
-    for n, start in enumerate(starts):
+    # A run never spans a gap: where the ride leaves and comes back, a new piece begins.
+    breaks = [0, *(np.flatnonzero(np.hypot(*np.diff(xy, axis=0).T) > GAP) + 1), len(usable)]
+    spans = []
+    for a, b in zip(breaks[:-1], breaks[1:]):
+        if b - a >= FEWEST:
+            spans += [(s, min(s + CHUNK, b)) for s in range(a, max(b - OVERLAP, a + 1), CHUNK - OVERLAP)]
+    for n, (start, end) in enumerate(spans):
         run = folder / f"run{n:02d}"
         run.mkdir(parents=True, exist_ok=True)
         views = []
-        for k in range(start, min(start + CHUNK, len(usable))):
+        for k in range(start, end):
             q, held = usable[k]
             name = f"{k:04d}.jpg"
             image = np.transpose(picture(q, cache), (1, 2, 0))[:, :, ::-1].copy()
@@ -125,7 +140,7 @@ def prepare(args):
             pose[:3, 3] = [xy[k, 0] - origin[0], xy[k, 1] - origin[1], z + CAMERA_HEIGHT - origin[2]]
             views.append({"file": name, "id": q["id"], "lens": lens.tolist(), "pose": pose.tolist(), "by": q["by"]})
         (run / "views.json").write_text(json.dumps({"origin": origin, "views": views}))
-    print(f"{len(starts)} runs of up to {CHUNK} photos in {folder.relative_to(REPO)}")
+    print(f"{len(spans)} runs of up to {CHUNK} photos in {folder.relative_to(REPO)}")
 
 
 def infer(args):
@@ -184,14 +199,14 @@ def fitted(found, given):
     return lambda p: (size * (turn @ (p - ma).T)).T + mb, size, float(np.median(off))
 
 
-def build(args):
+def lay_ride(args):
+    """One ride's points laid on the map: places, colours, and whose photos they are from."""
     import rasterio
     import rasterio.windows
     import shapely
-    from pyproj import Transformer
     from shapely.geometry.polygon import orient
     sys.path.insert(0, str(REPO / "scripts"))
-    from mesh import ecef, polygons, y_up
+    from mesh import polygons
     from surface import read_footprints
     from wallcheck import WALL_SHORTEST
 
@@ -310,7 +325,27 @@ def build(args):
     points, colours = np.concatenate(kept_points), np.concatenate(kept_colours)
     row, col = cells(points)
     raised = points[points[:, 2] - ground[row, col] > RAISED][::200, :2]
-    print(f"the ride: {on_walls(raised):.0%} of its raised points within 0.5 m of a wall")
+    share = on_walls(raised)
+    print(f"the ride: {share:.0%} of its raised points within 0.5 m of a wall", flush=True)
+    return points, colours, credit, share
+
+
+def build(args):
+    """All the rides given, laid on the map each on its own, as one set of 3D Tiles."""
+    from pyproj import Transformer
+    sys.path.insert(0, str(REPO / "scripts"))
+    from mesh import ecef, y_up
+    parts, tints, credit = [], [], set()
+    for ride in args.ride:
+        print(f"== {ride}", flush=True)
+        points, colours, whose, share = lay_ride(argparse.Namespace(**{**vars(args), "ride": ride}))
+        if share < KEEP_SHARE:
+            print(f"left out: too few of its points on walls to tell where it is")
+            continue
+        parts.append(points)
+        tints.append(colours)
+        credit |= whose
+    points, colours = np.concatenate(parts), np.concatenate(tints)
     # One point per small cube: where runs overlap, not twice as thick.
     cube = np.floor(points / POINT_CELL).astype(np.int64)
     _, first = np.unique(cube, axis=0, return_index=True)
@@ -434,9 +469,15 @@ def main():
     p.add_argument("step", choices=("prepare", "infer", "build"))
     p.add_argument("--area", default="goteborg")
     p.add_argument("--bbox", help="west,south,east,north in WGS84 (prepare)")
-    p.add_argument("--ride", required=True, help="the ride as scripts/facades.py names it: m and Mapillary's sequence")
+    p.add_argument("--ride", required=True, action="append",
+                   help="the ride as scripts/facades.py names it: m and Mapillary's sequence; may be given more than once")
+    p.add_argument("--around", help="prepare: only the photos within --reach metres of this ride's way")
+    p.add_argument("--reach", type=float, default=60.0)
     args = p.parse_args()
-    {"prepare": prepare, "infer": infer, "build": build}[args.step](args)
+    if args.step == "build":
+        return build(args)
+    for ride in args.ride:
+        {"prepare": prepare, "infer": infer}[args.step](argparse.Namespace(**{**vars(args), "ride": ride}))
 
 
 if __name__ == "__main__":
