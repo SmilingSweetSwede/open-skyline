@@ -155,6 +155,10 @@ Not every picture is of its wall. A photo placed a few metres wrong looks down t
 
 `scripts/loop.py` uses that number to set the model's settings itself, in every area of `bench/params.json` at once: it moves one setting a step, measures, and keeps the step only if the model agrees better with the photos and the gain holds when the photos are drawn again at random (one-sided, 95 %). It stops when a whole round keeps nothing. Each step tried is a line in `bench/loop.jsonl`; what is kept is in `bench/params.json`, which `scripts/mesh.py` builds by. Its first settings are where the walls stand (`scripts/wallfit.py`): footprints are often drawn along the eaves, so walls may be moved in, and walls the point clouds have measured may be moved to where they were measured. Roofs are not moved: they stay the laser's over the whole footprint, and reach past a wall moved in as eaves. A wall shared with the next house is never moved.
 
+### A trial: a street from street photos alone (MapAnything)
+
+`scripts/streetcloud.py` gives one Mapillary ride to MapAnything (Meta, Apache 2.0 weights; `Dockerfile.mapanything`, on an NVIDIA card) with Mapillary's lens and pose for each photo, and gets a depth for every pixel. Each run of 60 photos is laid on Mapillary's cameras, lowered onto the laser's ground and moved onto the footprints' walls; the points are written as 3D Tiles beside the laser's model: `viewer/cesium.html?area=<area>-street`. A trial only: the map itself stays the laser's surface.
+
 ### Walls nobody has photographed
 
 The rest would stand as blank boxes, and a town of blank boxes does not look like a town. So `scripts/mesh.py` draws them (`scripts/walls.py`) as most walls are built: storeys three metres high, a window every few metres, the same on every floor, in the house's colour where a photo has shown it. Nothing of it is measured but the wall's length and height. It says "a house with windows", not what this house looks like. Churches and towers (houses with a spire) get no windows. `--plain-walls` leaves the walls one colour.

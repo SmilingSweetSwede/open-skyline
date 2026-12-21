@@ -89,6 +89,10 @@ const allowedError = new URLSearchParams(location.search).get('sharp') === '1' ?
 
 Cesium.Cesium3DTileset.fromUrl(tileset, { maximumScreenSpaceError: allowedError }).then((model) => {
   viewer.scene.primitives.add(model);
+  // Points (scripts/streetcloud.py) grow with nearness, so a facade of points looks closed.
+  model.pointCloudShading.attenuation = true;
+  model.pointCloudShading.maximumAttenuation = 4;
+  model.pointCloudShading.eyeDomeLighting = false;
   // Whose data the model is made of, and under which licences, as the
   // tileset itself says: it differs with what the model was built from.
   document.getElementById('credit').textContent = '3D model: ' + (model.asset.copyright || '');
@@ -97,8 +101,13 @@ Cesium.Cesium3DTileset.fromUrl(tileset, { maximumScreenSpaceError: allowedError 
   const options = new URLSearchParams(location.search);
   const [heading, pitch, range] = (options.get('view') || '-30,-35,1200').split(',').map(Number);
   const [east, north] = (options.get('at') || '0,0').split(',').map(Number);
+  // A tileset that is made of others (scripts/streetcloud.py) names its middle itself.
+  const named = model.asset.extras && model.asset.extras.middle;
+  const frame = named
+    ? Cesium.Transforms.eastNorthUpToFixedFrame(Cesium.Cartesian3.fromDegrees(...named))
+    : model.root.transform;
   const middle = Cesium.Matrix4.multiplyByPoint(
-    model.root.transform, new Cesium.Cartesian3(east, north, 30), new Cesium.Cartesian3());
+    frame, new Cesium.Cartesian3(east, north, named ? 0 : 30), new Cesium.Cartesian3());
   viewer.camera.lookAt(middle, new Cesium.HeadingPitchRange(
     Cesium.Math.toRadians(heading), Cesium.Math.toRadians(pitch), range));
   viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);  // free the camera again

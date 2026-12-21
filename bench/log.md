@@ -329,3 +329,12 @@ from Mapillary, 34 s on the RTX 5060 Ti (13 GB):
     3.4° onto the footprints. Mapillary's own cloud from phone photos: 9 %.
 So phone rides can measure walls after all, and every pixel has a depth
 and a colour: 5.5 million points for this street.
+
+## A test street from MapAnything (scripts/streetcloud.py)
+
+The whole dashboard ride of 2025 (392 photos, 8 runs of 60, 35 s each on
+the card): cameras within 0.2-0.85 m of Mapillary's, lowered 0.6-1.5 m onto
+the laser's ground, each run moved 0-6 m onto the footprints (28-39 % of
+raised points on walls). 17 million points at 5 cm, 266 MB as 3D Tiles,
+in out/goteborg-street. Facades show bricks and windows; where runs
+overlap, two layers a metre or so apart; long smears at depth edges.
