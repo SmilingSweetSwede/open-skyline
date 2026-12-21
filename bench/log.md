@@ -338,3 +338,16 @@ the laser's ground, each run moved 0-6 m onto the footprints (28-39 % of
 raised points on walls). 17 million points at 5 cm, 266 MB as 3D Tiles,
 in out/goteborg-street. Facades show bricks and windows; where runs
 overlap, two layers a metre or so apart; long smears at depth edges.
+
+Second build of the test street. Facades came out twice where runs met:
+each run was fitted onto the walls on its own and along a straight street
+slid up to 5 m. Fitting the whole ride as one does not work (18 % on walls
+at best: Mapillary's places are metres off in some stretches, not all), and
+chaining runs by their shared photos turned the far end 15° off. What
+works: each photo used in one run only, the smallest move onto the walls
+that fits within 2 % of the best, and the moves shaded over photo by photo.
+Edges where the depth jumps and the least sure fifth of pixels left out:
+the smears are gone. Ground by the lowest point per square of open ground.
+The ride: 28 % of raised points within 0.5 m of a wall (8-21 % as
+Mapillary places it); 8.2 million points at 7 cm, 104 MB (was 266 MB)
+with positions stored as 16-bit numbers and a coarse level for afar.
