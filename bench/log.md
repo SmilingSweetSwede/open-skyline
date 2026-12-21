@@ -445,3 +445,12 @@ the laser, nothing added on it. Score (Göteborg, held-out photos): agree
 0.7617 as before; tree 0.209 → 0.230, house 0.629 → 0.626, ground 0.873 →
 0.863. Looks: round crowns in place of grey spires. mesh.py --params takes
 another settings file, for trials.
+
+Night round 5 (point 6): sharper ground and roofs. The aerial photo of
+Göteborg is 0.1 m; the finest level used 0.2 m, and the test block was
+built two levels short of it (--levels 5: 0.5 m, 2 m between corners).
+Now the finest level takes the photo at 0.1 m, and the test block is built
+with --levels 6: cars, pallets, road marks and rock steps sharp where they
+were smudges. 68 MB for the block (53 MB at 0.2 m). Also from round 4:
+poles, signs and lamps let the laser through too and were widened into
+grey domes on the street; only crowns of 4 cells or more are widened now.

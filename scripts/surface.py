@@ -98,6 +98,7 @@ LEAFY = 0.15         # share of the hits round a cell that went on through: more
 LEAF_AROUND = 5      # cells: the side of the square that share is counted in
 CROWN = 4            # cells in from a crown's edge where it has its full height
 CROWN_FOOT = 0.6     # share of its height a crown keeps at its very edge
+CROWN_SMALLEST = 4   # cells a crown must have to be widened: fewer is a pole, a sign, a lamp
 CROWN_WIDEN = 2      # cells a crown reaches out round the cells where the laser hit its top
 CROWN_SOFT = 1.0     # cells: how far a crown's surface is evened out (a Gaussian's spread)
 CROWN_EVEN = 5       # cells across which a crown's height is evened out (a median)
@@ -238,9 +239,10 @@ def rounded(rest, ground, through):
     # At one or two hits a square metre, the laser finds a crown's top in a few cells only and
     # the ground beside: a tree twenty metres high stands three wide, a spire. A crown reaches
     # out round where its top was hit, by CROWN_WIDEN cells, as high as its top there.
+    # A pole or a sign lets the laser through too, but is a cell or two: not widened.
+    wide = widened_crowns(tree)
     disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * CROWN_WIDEN + 1, 2 * CROWN_WIDEN + 1))
-    wide = cv2.dilate(tree, disc)
-    widened = cv2.dilate(np.where(tree > 0, above, 0).astype(np.float32), disc)
+    widened = cv2.dilate(np.where(wide_seeds(tree) > 0, above, 0).astype(np.float32), disc)
     grow = (wide > 0) & (tree == 0) & (widened > above)
     above = np.where(grow, widened, above)
     tree = wide
@@ -275,8 +277,20 @@ def crowns(rest, ground, through):
     whole = np.ones((3, 3), np.uint8)
     above = np.maximum(above, cv2.erode(cv2.dilate(above, whole), whole))
     tree = ((above > TREE_LOWEST) & (through > LEAFY)).astype(np.uint8)
+    return widened_crowns(tree).astype(bool)
+
+
+def wide_seeds(tree):
+    """The crowns of CROWN_SMALLEST cells or more."""
+    _, label, stats, _ = cv2.connectedComponentsWithStats(tree, connectivity=8)
+    big = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] >= CROWN_SMALLEST)
+    return np.isin(label, big[big > 0]).astype(np.uint8)
+
+
+def widened_crowns(tree):
+    """The crowns, those large enough reaching out CROWN_WIDEN cells."""
     disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * CROWN_WIDEN + 1, 2 * CROWN_WIDEN + 1))
-    return cv2.dilate(tree, disc).astype(bool)
+    return np.maximum(tree, cv2.dilate(wide_seeds(tree), disc))
 
 
 def highest_around(values):

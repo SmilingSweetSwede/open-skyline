@@ -119,7 +119,7 @@ LEVELS = [
     (1024.0, 8.0, 2.0, 32.0, False),
     (512.0, 4.0, 1.0, 16.0, True),
     (256.0, 2.0, 0.5, 8.0, True),
-    (128.0, 1.0, 0.2, 0.0, True),
+    (128.0, 1.0, 0.1, 0.0, True),
 ]
 ROOT_ERROR = 256.0
 DEPTH = 5            # how many of the levels are built, set by --levels
