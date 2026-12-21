@@ -409,3 +409,12 @@ within 70° of straight on (0.25 gave more sheared walls, 0.5 too few).
 25 walls painted, about four times sharper: bricks, window bars, drain
 pipes. Still: a patchwork where many photos meet, walls with balconies
 sheared (a flat wall is assumed).
+
+Night round 2 (point 3): windows drawn in the rhythm of the photographed
+ones. Read from where a painted wall is dark against its own tone, the
+repeat across (window to window) and up (storey to storey). Across it is
+often found; up hardly ever: the phone photos show one or two storeys,
+cut by the eaves and by what stands in front. With the rhythm across only,
+strips of narrow windows were drawn where the photos show wide ones (two
+walls of seven clearly wrong); with both required, no wall qualified.
+Dropped: the drawn windows stay as they were.
