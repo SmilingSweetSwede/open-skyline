@@ -382,3 +382,17 @@ more have points near but too few on them). Red brick and white windows
 where the drawn walls had beige plaster and invented windows. Still: a
 grey band under the eaves (sky and roof edge), blotches where no photo
 was near, and only walls along the photographed streets.
+
+Sixth: painting cleaned up, and more rides. Five more rides past the test
+street (41, 37, 31, 27 and 16 photos); one fits the walls too badly (0 %)
+and is left out, the others fit well (27-58 %). Each photo now adds only
+pieces of at least 1 m² it shows and no better photo has (crumbs of many
+photos had made blotches), pale grey in the top third of a wall is taken
+for sky, and what no photo showed is drawn (scripts/walls.py windows) in
+the colour the photos give the wall, softly joined to the photo. Tried and
+dropped: a plane per photo in place of one per wall (more torn). 21 walls
+painted, with at least 30 % of each shown in photos. More rides along the
+same streets did not paint more walls: the photos see mostly the lowest
+floors and the streets' own walls. Still: a pale band where a photo saw
+the sky past the eaves below the top third; doors and dark shop windows at
+street level partly drawn over.

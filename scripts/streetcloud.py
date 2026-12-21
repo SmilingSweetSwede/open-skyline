@@ -81,8 +81,11 @@ TRUNCATE = 0.8        # metres before and behind a surface that a depth counts t
 PAINT_PIXELS = 10     # per metre of wall, painted from the points (paint)
 WALL_NEAR = 0.4       # metres before or behind the wall's plane a point may be and still be on it
 WALL_SEARCH = 2.0     # metres before or behind the laser's wall that the plane is looked for
-PAINT_SEEN = 0.15
-PAINT_LEAST = 0.01    # share of a wall a further photo must add to be painted in     # share of a wall the points must cover for it to be painted
+PAINT_SEEN = 0.3      # share of a wall the points must cover for it to be painted: less, and it is
+                      # drawn (scripts/walls.py), in the colour the photos give its house
+PIECE_LEAST = 1.0     # square metres: a photo's smaller pieces of wall are left out
+SKY_LOWEST = 0.35     # share of the wall's height from the top in which pale grey is taken for sky
+PAINT_LEAST = 0.01    # share of a wall a further photo must add to be painted in
 WEIGHT_LEAST = 2.0    # photos that must have seen a spot for it to be woven
 WEAVE_FARTHEST = 18.0 # metres: depths further than this are left out of the weave
 SMALLEST_PIECE = 2000 # triangles: smaller loose pieces of the woven surface are left out
@@ -625,6 +628,7 @@ def paint(args):
     sys.path.insert(0, str(REPO / "scripts"))
     from mesh import polygons
     from surface import ground_under, read_footprints
+    from walls import drawn
     from wallcheck import WALL_SHORTEST
     _, credit, points, colours, photos = laid_rides(args)
     footprints, _ = read_footprints(OUT / args.area / "buildings.geojson", "EPSG:3006")
@@ -714,8 +718,16 @@ def paint(args):
                     mean = total / np.maximum(count, 1)[..., None]
                     filled = cv2.blur(mean, (3, 3)) / np.maximum(cv2.blur((count > 0).astype(float), (3, 3)), 1e-6)[..., None]
                     mean = np.where((count > 0)[..., None], mean, filled)
-                    new = has & ~seen
-                    if new.sum() < PAINT_LEAST * new.size and seen.any():
+                    # Sky behind the eaves, seen through the wall's plane: pale and grey, high on the wall.
+                    hsv = cv2.cvtColor(np.clip(mean, 0, 255).astype(np.uint8)[None].reshape(rows, cols, 3), cv2.COLOR_RGB2HSV)
+                    sky = (hsv[..., 2] > 170) & (hsv[..., 1] < 40)
+                    sky[int(rows * SKY_LOWEST):] = False
+                    # Only what this photo adds in pieces of its own, not crumbs round what is painted already.
+                    new = (has & ~seen & ~sky).astype(np.uint8)
+                    pieces, label, stats, _ = cv2.connectedComponentsWithStats(new, connectivity=4)
+                    big = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] >= PIECE_LEAST * PAINT_PIXELS ** 2)
+                    new = np.isin(label, big[big > 0])
+                    if new.sum() < PAINT_LEAST * new.size:
                         continue
                     picture[new] = mean[new]
                     seen |= new
@@ -726,9 +738,13 @@ def paint(args):
                 picture = picture.astype(np.uint8)
                 # Small gaps: from round them. Large stretches no photo showed: the wall's own colour.
                 picture = cv2.inpaint(picture, (~seen).astype(np.uint8), 3, cv2.INPAINT_TELEA)
-                far = cv2.distanceTransform((~seen).astype(np.uint8), cv2.DIST_L2, 3) > PAINT_PIXELS * 0.5
-                picture[far] = np.median(picture[seen], axis=0).astype(np.uint8)
-                picture = np.where(far[..., None], cv2.GaussianBlur(picture, (0, 0), 3), picture)
+                # Large stretches no photo showed: drawn as scripts/mesh.py draws walls without a photo
+                # (scripts/walls.py), in the colour the photos give this one, the seam softened.
+                colour = np.median(picture[seen], axis=0)
+                plan = cv2.resize(drawn(long, top - bottom, colour).transpose(1, 2, 0), (cols, rows),
+                                  interpolation=cv2.INTER_NEAREST)
+                blend = np.clip(cv2.distanceTransform((~seen).astype(np.uint8), cv2.DIST_L2, 3) / (PAINT_PIXELS * 0.5), 0, 1)
+                picture = (picture * (1 - blend[..., None]) + plan * blend[..., None]).astype(np.uint8)
                 walls.append((index, *a, *b, top, bottom, rows, cols))
                 pictures.append(picture.transpose(2, 0, 1).ravel())
                 painted += 1
