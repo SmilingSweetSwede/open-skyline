@@ -1,0 +1,59 @@
+# open-skyline.org: the globe (viewer/globe.html) and the built areas' files.
+# Runs behind a reverse proxy that holds the certificate (docker-compose.yml
+# here: Traefik), so it answers plain HTTP on port 80.
+#
+#   /                     viewer/globe.html
+#   /areas.json, /cesium/ the rest of viewer/
+#   /out/<area>/tiles3d/  the 3D Tiles
+#   /out/<area>/ortho/    the aerial photo's map tiles
+#   /config.json          where the globe's imagery and terrain come from
+:80 {
+	encode {
+		zstd
+		gzip
+		match {
+			header Content-Type text/*
+			header Content-Type application/json*
+			header Content-Type application/javascript*
+			header Content-Type model/gltf-binary*
+			header Content-Type application/wasm*
+		}
+	}
+	header {
+		# By default the browser asks each time whether its copy still holds.
+		Cache-Control no-cache
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		# The models and tiles are open data: any page may read them.
+		Access-Control-Allow-Origin *
+	}
+
+	# Mapterhorn's own addresses unless GLOBE_TILES names a cache of ours (see
+	# the README): then <GLOBE_TILES>/imagery/ and <GLOBE_TILES>/terrain/.
+	handle /config.json {
+		header Content-Type application/json
+		respond `{"tiles":"{$GLOBE_TILES}"}`
+	}
+
+	# Of out/ only what the globe shows: the rest is working files.
+	@built path_regexp ^/out/[a-z0-9-]+/(tiles3d|ortho)/
+	handle @built {
+		root * /srv
+		# The page asks with ?v=<build>: such a file never changes under its address.
+		@stamped query v=*
+		header @stamped Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	handle /out/* {
+		respond 404
+	}
+
+	handle {
+		root * /srv/viewer
+		# CesiumJS changes only when scripts/fetch_cesium.py fetches another version.
+		@library path /cesium/*
+		header @library Cache-Control "public, max-age=86400"
+		rewrite / /globe.html
+		file_server
+	}
+}

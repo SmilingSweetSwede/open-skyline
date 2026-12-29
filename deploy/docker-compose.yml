@@ -1,0 +1,49 @@
+# open-skyline.org on a server that already runs Traefik in Docker (here: the
+# one of the Kilowattlas stack, whose network and certificate resolver are
+# used). From the repository root:
+#
+#   python3 scripts/fetch_cesium.py          # CesiumJS into viewer/cesium/, once
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# out/<area>/tiles3d and out/<area>/ortho are not in git: copy them here first
+# (see the README, "Publishing"). DNS for the names below must point at the
+# server before the first start, or no certificate is issued.
+services:
+  web:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      # Where the globe's imagery and terrain tiles are fetched: a cache of
+      # Mapterhorn's tiles on this server, e.g. /globe (then /globe/imagery/…
+      # and /globe/terrain/…). Unset: Mapterhorn's public addresses.
+      - GLOBE_TILES=${GLOBE_TILES:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../viewer:/srv/viewer:ro
+      - ../out:/srv/out:ro
+    networks:
+      - traefik
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.open-skyline.rule=Host(`${SKYLINE_HOST:-open-skyline.org}`)"
+      - "traefik.http.routers.open-skyline.entrypoints=websecure"
+      - "traefik.http.routers.open-skyline.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.open-skyline.middlewares=open-skyline-hsts"
+      - "traefik.http.middlewares.open-skyline-hsts.headers.stsSeconds=31536000"
+      - "traefik.http.services.open-skyline.loadbalancer.server.port=80"
+      # Plain HTTP and www go to the one address.
+      - "traefik.http.routers.open-skyline-http.rule=Host(`${SKYLINE_HOST:-open-skyline.org}`) || Host(`www.${SKYLINE_HOST:-open-skyline.org}`)"
+      - "traefik.http.routers.open-skyline-http.entrypoints=web"
+      - "traefik.http.routers.open-skyline-http.middlewares=open-skyline-home"
+      - "traefik.http.routers.open-skyline-www.rule=Host(`www.${SKYLINE_HOST:-open-skyline.org}`)"
+      - "traefik.http.routers.open-skyline-www.entrypoints=websecure"
+      - "traefik.http.routers.open-skyline-www.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.open-skyline-www.middlewares=open-skyline-home"
+      - "traefik.http.middlewares.open-skyline-home.redirectregex.regex=^https?://[^/]+(.*)"
+      - "traefik.http.middlewares.open-skyline-home.redirectregex.replacement=https://${SKYLINE_HOST:-open-skyline.org}$${1}"
+      - "traefik.http.middlewares.open-skyline-home.redirectregex.permanent=true"
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-map_framework_2_traefik-network}

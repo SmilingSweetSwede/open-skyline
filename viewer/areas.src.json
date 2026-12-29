@@ -1,0 +1,4 @@
+[
+  {"id": "uppsala", "label": "Uppsala", "crs": "EPSG:3006", "ortho": false},
+  {"id": "goteborg", "label": "Göteborg", "crs": "EPSG:3006", "ortho": true}
+]

@@ -188,7 +188,7 @@ docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/mesh.py --bbox 17.615,59.850,17.652,59.867   # optional, for viewer/cesium.html
 
 python3 scripts/fetch_cesium.py                 # optional: CesiumJS beside the viewer, not from a CDN
-python3 -m http.server                          # then open http://localhost:8000/viewer/
+python3 -m http.server                          # then open http://localhost:8000/viewer/ (or /viewer/globe.html for the globe)
 ```
 `python3 -m http.server` is enough to look, but sends one file at a time, uncompressed. The `Caddyfile` here serves the same folder several files at once and compressed, and never a stale copy:
 
@@ -209,6 +209,47 @@ docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo -w /repo open-skyline pytho
 ```
 
 Central Göteborg at 0.1 m: 64 pieces, 157 MB, in about an hour, one request at a time. The model names the photo's maker in its notice. The photo covers the area's box only, where Lantmäteriet's files reach further: houses outside the box get no roof colour. `mesh.py --levels 6` builds one more level, with the photo at 0.2 m a pixel where the default stops at 0.5 m, at about three times the size.
+
+## The globe: every built area on one map
+
+`viewer/globe.html` is the page at [open-skyline.org](https://open-skyline.org): the whole Earth, and on it every area built here. From far away an area is a dot with its name, from nearer the outline of what is built, and within 60 km its 3D Tiles are fetched. Nothing else is on the page, and nothing needs an account or a key.
+
+| What | From | Licence |
+| --- | --- | --- |
+| Satellite picture | [Mapterhorn](https://mapterhorn.com) imagery tiles: Copernicus' cloudless Sentinel-2 mosaics, 10 m a pixel, over NASA's Blue Marble | Copernicus free and open; public domain |
+| Terrain | Mapterhorn terrain tiles: each country's open model where there is one (Sweden: Lantmäteriet's, 1 m, CC0), Copernicus GLO-30 elsewhere | per source, see [mapterhorn.com/attribution](https://mapterhorn.com/attribution) |
+| Aerial photo round an area | `out/<area>/ortho`, cut by `scripts/ortho.py`, where `viewer/areas.src.json` says `"ortho": true` | the photo's own |
+| 3D model | `out/<area>/tiles3d` | CC BY-SA 4.0 |
+
+Every source on screen is named in the line at the bottom of the map.
+
+Mapterhorn's terrain is Terrarium tiles (heights as colours, in the Web Mercator grid), which CesiumJS does not read by itself. `viewer/terrarium.js` does: it decodes each picture in the browser and hands Cesium the heights (`node viewer/terrarium.test.js` checks it). The same tiles are a `raster-dem` source with `encoding: terrarium` in MapLibre. Under a model the globe's own ground is cut away, since the model has its ground in it.
+
+### Publishing
+
+`scripts/areas.py` writes `viewer/areas.json`, the list the globe reads: each area's name, place, outline, files and credits. Which areas are in it is set in `viewer/areas.src.json`.
+
+A new area, or a rebuilt one:
+
+1. Build it (`--area name`, see above), down to `mesh.py`.
+2. Add it to `viewer/areas.src.json` (not needed for a rebuild).
+3. `docker run --rm -u $(id -u):$(id -g) -v "$PWD":/repo open-skyline python scripts/areas.py`, and commit `viewer/areas.json`.
+4. Copy the area's files to the server, then `git pull` there:
+
+```sh
+rsync -a --relative out/name/tiles3d out/name/ortho server:open-skyline/
+```
+
+Each build has a number in `areas.json` that the page adds to every address it asks for, so browsers may keep the files for good and still get a rebuilt model at once.
+
+The server is one Caddy container (`deploy/`) behind a Traefik that is already there and holds the certificate:
+
+```sh
+python3 scripts/fetch_cesium.py                       # once: CesiumJS beside the page
+docker compose -f deploy/docker-compose.yml up -d
+```
+
+`deploy/docker-compose.yml` names the address (`SKYLINE_HOST`, default `open-skyline.org`), Traefik's network (`TRAEFIK_NETWORK`) and, optionally, a cache of Mapterhorn's tiles on the same server (`GLOBE_TILES=/globe`); without the last the page fetches from Mapterhorn itself.
 
 ## Adding a country
 

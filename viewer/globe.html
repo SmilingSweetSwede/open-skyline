@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open-skyline: cities in 3D from open data</title>
+<meta name="description" content="A globe with the cities open-skyline has built in 3D from open lidar, building footprints and aerial photos.">
+<!-- CesiumJS, Apache-2.0: the copy in viewer/cesium/ (scripts/fetch_cesium.py),
+     otherwise from a CDN. -->
+<script>
+function withCesium(start) {
+  const places = ['cesium', 'https://unpkg.com/cesium@1.148.1/Build/Cesium'];
+  (function from(n) {
+    const script = document.createElement('script');
+    script.src = places[n] + '/Cesium.js';
+    script.onload = () => {
+      const sheet = document.createElement('link');
+      sheet.rel = 'stylesheet';
+      sheet.href = places[n] + '/Widgets/widgets.css';
+      document.head.append(sheet);
+      start();
+    };
+    script.onerror = () => { script.remove(); if (n + 1 < places.length) from(n + 1); };
+    document.head.append(script);
+  })(0);
+}
+</script>
+<script src="terrarium.js"></script>
+<style>
+  html, body, #map { margin: 0; height: 100%; background: #0b1220; }
+  #places {
+    position: absolute; top: 12px; left: 12px; display: flex; flex-wrap: wrap; gap: 6px;
+    align-items: center; max-width: calc(100% - 24px);
+    font: 14px/1.3 system-ui, sans-serif; color: #e8eef5;
+  }
+  #places a, #places button {
+    padding: 7px 12px; border-radius: 8px; border: 0; font: inherit; color: inherit;
+    background: rgba(11, 18, 32, 0.85); text-decoration: none; cursor: pointer;
+  }
+  #places a { font-weight: 600; }
+  #places button:hover, #places a:hover { background: rgba(40, 58, 92, 0.95); }
+  #note {
+    position: absolute; top: 56px; left: 12px; padding: 8px 12px; border-radius: 8px; max-width: 22rem;
+    font: 13px/1.4 system-ui, sans-serif; color: #e8eef5; background: rgba(11, 18, 32, 0.85);
+  }
+  #note:empty { display: none; }
+  /* Whose data is on screen, readable on any ground. */
+  .cesium-viewer-bottom { background: rgba(11, 18, 32, 0.7); padding: 3px 8px; }
+  .cesium-widget-credits { font-size: 11px; line-height: 1.4; }
+  /* Cesium's logo names its ion service, which this page does not use. CesiumJS is named in words. */
+  .cesium-credit-logoContainer { display: none !important; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<nav id="places"><a href="https://github.com/SmilingSweetSwede/open-skyline">open-skyline</a></nav>
+<div id="note"></div>
+<script>
+// The whole Earth from open pictures and heights, and on it the areas
+// open-skyline has built in 3D (viewer/areas.json, from scripts/areas.py).
+// From far away each area is a dot with its name; from near, its outline;
+// within reach, its 3D Tiles.
+//
+// Nothing is fetched from Cesium ion: no account, no token, no key.
+// Options in the address: #uppsala starts at that area.
+withCesium(async () => {
+// Served from /viewer/ of the repository, or with viewer/ as the site's root.
+const ROOT = location.pathname.includes('/viewer/') ? '../' : '';
+
+// Where the globe's pictures and heights come from. Mapterhorn's own address
+// unless config.json beside this page names a cache of ours: {"tiles": "/globe"}.
+const sources = {
+  imagery: 'https://tiles.mapterhorn.com/imagery/{z}/{x}/{y}.webp',
+  terrain: 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'
+};
+try {
+  const answer = await fetch('config.json');
+  const { tiles } = answer.ok ? await answer.json() : {};
+  if (tiles) {
+    sources.imagery = tiles + '/imagery/{z}/{x}/{y}.webp';
+    sources.terrain = tiles + '/terrain/{z}/{x}/{y}.webp';
+  }
+} catch { /* no config.json: the addresses above */ }
+
+const MAPTERHORN = '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">© Mapterhorn</a>';
+const IMAGERY_CREDIT = `Imagery: ${MAPTERHORN}, contains modified Copernicus Sentinel data; Blue Marble: NASA`;
+const TERRAIN_CREDIT = `Terrain: ${MAPTERHORN}; Sweden: Markhöjdmodell, Lantmäteriet (CC0); ` +
+  'Copernicus GLO-30: © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, ' +
+  'provided under COPERNICUS by the European Union and ESA';
+
+const viewer = new Cesium.Viewer('map', {
+  baseLayer: new Cesium.ImageryLayer(new Cesium.UrlTemplateImageryProvider({
+    url: sources.imagery,
+    tileWidth: 512,
+    tileHeight: 512,
+    // The deepest level with tiles everywhere. Cesium enlarges it from there.
+    maximumLevel: 12,
+    credit: new Cesium.Credit(IMAGERY_CREDIT, true)
+  })),
+  terrainProvider: terrariumTerrain(Cesium, {
+    url: sources.terrain,
+    maxzoom: 16,
+    credit: new Cesium.Credit(TERRAIN_CREDIT, true)
+  }),
+  baseLayerPicker: false,
+  geocoder: false,
+  homeButton: false,
+  sceneModePicker: false,
+  navigationHelpButton: false,
+  timeline: false,
+  animation: false,
+  fullscreenButton: false,
+  infoBox: false,
+  selectionIndicator: false
+});
+const scene = viewer.scene;
+window.viewer = viewer;   // for the console
+// Shown past the Mercator pictures' end at 85° north and south, and until a picture arrives.
+scene.globe.baseColor = Cesium.Color.fromCssColorString('#16233a');
+// Hills hide what is behind them.
+scene.globe.depthTestAgainstTerrain = true;
+// Tilt with the right mouse button or ctrl+drag, as in most 3D maps.
+scene.screenSpaceCameraController.tiltEventTypes = [
+  Cesium.CameraEventType.RIGHT_DRAG,
+  Cesium.CameraEventType.PINCH,
+  { eventType: Cesium.CameraEventType.LEFT_DRAG, modifier: Cesium.KeyboardEventModifier.CTRL }
+];
+scene.screenSpaceCameraController.zoomEventTypes = [
+  Cesium.CameraEventType.WHEEL,
+  Cesium.CameraEventType.PINCH
+];
+
+// Credits that are not a tile source's own. Credit takes HTML, so text is escaped.
+const plain = (text) => text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+viewer.creditDisplay.addStaticCredit(new Cesium.Credit(
+  '<a href="https://github.com/CesiumGS/cesium" target="_blank" rel="noopener">CesiumJS</a>', true));
+
+const note = document.getElementById('note');
+let areas = [];
+try {
+  areas = await (await fetch('areas.json', { cache: 'no-cache' })).json();
+} catch {
+  note.textContent = 'viewer/areas.json is missing. Run scripts/areas.py first, see the README.';
+}
+
+const REACH = 60000;          // metres: nearer than this an area's model is fetched
+const NAME_UNTIL = 6000;      // nearer than this the name and dot are gone: the model is the picture
+const OUTLINE_UNTIL = 12000;  // and the outline, a little earlier than it would lie across the houses
+const MARK = Cesium.Color.fromCssColorString('#ffd23f');
+
+// The globe's own ground is cut away under each model, which has its ground
+// in it: two grounds from the same heights would lie in each other.
+const cuts = Cesium.ClippingPolygonCollection.isSupported(scene)
+  ? (scene.globe.clippingPolygons = new Cesium.ClippingPolygonCollection())
+  : null;
+
+for (const area of areas) {
+  const [lon, lat] = area.centre;
+  area.top = Cesium.Cartesian3.fromDegrees(lon, lat, area.heights[1]);
+  area.ring = Cesium.Cartesian3.fromDegreesArray(area.outline.flat());
+
+  // From far away: a dot and the name, the same size on screen at any distance.
+  area.mark = viewer.entities.add({
+    id: area.id,
+    position: area.top,
+    point: {
+      pixelSize: 12,
+      color: MARK,
+      outlineColor: Cesium.Color.BLACK,
+      outlineWidth: 2,
+      distanceDisplayCondition: new Cesium.DistanceDisplayCondition(NAME_UNTIL, Number.MAX_VALUE),
+      disableDepthTestDistance: Number.POSITIVE_INFINITY
+    },
+    label: {
+      text: `${area.label} · 3D`,
+      font: '600 16px system-ui, sans-serif',
+      fillColor: Cesium.Color.WHITE,
+      outlineColor: Cesium.Color.BLACK,
+      outlineWidth: 4,
+      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+      verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+      pixelOffset: new Cesium.Cartesian2(0, -12),
+      distanceDisplayCondition: new Cesium.DistanceDisplayCondition(NAME_UNTIL, Number.MAX_VALUE),
+      disableDepthTestDistance: Number.POSITIVE_INFINITY
+    }
+  });
+  // From nearer: what is built, as a line on the ground.
+  area.line = viewer.entities.add({
+    polyline: {
+      positions: [...area.ring, area.ring[0]],
+      width: 3,
+      material: MARK,
+      clampToGround: true,
+      distanceDisplayCondition: new Cesium.DistanceDisplayCondition(OUTLINE_UNTIL, Number.MAX_VALUE)
+    }
+  });
+
+  const button = document.createElement('button');
+  button.textContent = area.label;
+  button.onclick = () => flyTo(area);
+  document.getElementById('places').append(button);
+}
+
+function flyTo(area, seconds) {
+  const [low, high] = area.heights;
+  const [lon, lat] = area.centre;
+  viewer.camera.flyToBoundingSphere(
+    new Cesium.BoundingSphere(Cesium.Cartesian3.fromDegrees(lon, lat, (low + high) / 2), 900),
+    { offset: new Cesium.HeadingPitchRange(Cesium.Math.toRadians(-30), Cesium.Math.toRadians(-35), 2600),
+      duration: seconds });
+  history.replaceState(null, '', '#' + area.id);
+}
+
+// A click on a dot or a name goes there.
+new Cesium.ScreenSpaceEventHandler(scene.canvas).setInputAction((click) => {
+  const picked = scene.pick(click.position);
+  const area = picked && picked.id && areas.find((a) => a.mark === picked.id);
+  if (area) flyTo(area);
+}, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+async function load(area) {
+  area.loaded = true;
+  try {
+    // The build's number in every address: a rebuilt model is fetched anew,
+    // and a browser may keep the files for good.
+    const model = await Cesium.Cesium3DTileset.fromUrl(
+      new Cesium.Resource({ url: ROOT + area.tileset, queryParameters: { v: area.build } }),
+      { maximumScreenSpaceError: 24 });
+    scene.primitives.add(model);
+    // Whose data the model is made of, as the tileset itself says.
+    viewer.creditDisplay.addStaticCredit(new Cesium.Credit(
+      `3D model of ${plain(area.label)}: ${plain(model.asset.copyright || area.copyright)}`, true));
+    // A few metres in from the model's edge, so that no gap opens between the two.
+    if (cuts) {
+      const middle = Cesium.BoundingSphere.fromPoints(area.ring).center;
+      cuts.add(new Cesium.ClippingPolygon({
+        positions: area.ring.map((corner) => Cesium.Cartesian3.lerp(corner, middle, 0.006, new Cesium.Cartesian3()))
+      }));
+    }
+  } catch {
+    area.loaded = false;
+    note.textContent = `${area.tileset} could not be read.`;
+    return;
+  }
+  // A sharper aerial photo around the model than the globe's satellite picture.
+  if (area.ortho) {
+    const [west, south, east, north] = area.ortho.bounds;
+    viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+      url: new Cesium.Resource({ url: ROOT + area.ortho.tiles, queryParameters: { v: area.ortho.build } }),
+      tileWidth: area.ortho.tileSize,
+      tileHeight: area.ortho.tileSize,
+      minimumLevel: area.ortho.minzoom,
+      maximumLevel: area.ortho.maxzoom,
+      rectangle: Cesium.Rectangle.fromDegrees(west, south, east, north),
+      credit: new Cesium.Credit(area.ortho.attribution, true)
+    }));
+  }
+}
+
+// Each frame: a dot on the far side of the Earth is not drawn (it is drawn
+// over everything, to stay in sight among hills), and an area within reach is fetched.
+scene.preRender.addEventListener(() => {
+  const eye = viewer.camera.positionWC;
+  const horizon = new Cesium.EllipsoidalOccluder(scene.globe.ellipsoid, eye);
+  for (const area of areas) {
+    area.mark.show = horizon.isPointVisible(area.top);
+    if (!area.loaded && Cesium.Cartesian3.distance(eye, area.top) < REACH) load(area);
+  }
+});
+
+// Start: at the area the address names, else far enough out to see every area.
+const named = areas.find((a) => a.id === location.hash.slice(1));
+if (named) {
+  flyTo(named, 0);
+} else if (areas.length) {
+  const all = Cesium.BoundingSphere.fromPoints(areas.map((a) => a.top));
+  const middle = Cesium.Cartographic.fromCartesian(all.center);
+  viewer.camera.setView({
+    destination: Cesium.Cartesian3.fromRadians(
+      middle.longitude, middle.latitude, Math.max(all.radius * 12, 6e6))
+  });
+}
+});
+</script>
+</body>
+</html>

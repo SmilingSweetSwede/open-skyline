@@ -1,0 +1,82 @@
+[
+ {
+  "id": "uppsala",
+  "label": "Uppsala",
+  "centre": [
+   17.634587,
+   59.858541
+  ],
+  "heights": [
+   -40,
+   136
+  ],
+  "outline": [
+   [
+    17.613317,
+    59.849766
+   ],
+   [
+    17.654394,
+    59.848944
+   ],
+   [
+    17.655858,
+    59.867315
+   ],
+   [
+    17.614759,
+    59.868137
+   ]
+  ],
+  "tileset": "out/uppsala/tiles3d/tileset.json",
+  "copyright": "CC BY-SA 4.0. Made from: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; Markhöjdmodell Nedladdning; Ortofoto Nedladdning), processed, CC BY 4.0 | Facades: photos by SereneDeluge, adville, ainali, alatius, catdrout4, floke, hallberg, houtari, jopparn, jopparn2, vst, zxmon21 via Mapillary and Panoramax, processed, CC BY SA 4.0",
+  "build": 1797752394
+ },
+ {
+  "id": "goteborg",
+  "label": "Göteborg",
+  "centre": [
+   11.917671,
+   57.693089
+  ],
+  "heights": [
+   -6,
+   100
+  ],
+  "outline": [
+   [
+    11.899165,
+    57.683434
+   ],
+   [
+    11.937748,
+    57.684375
+   ],
+   [
+    11.936196,
+    57.702744
+   ],
+   [
+    11.897594,
+    57.701804
+   ]
+  ],
+  "tileset": "out/goteborg/tiles3d/tileset.json",
+  "copyright": "CC BY-SA 4.0. Made from: ©Lantmäteriet (Byggnad Nedladdning, vektor; Laserdata Nedladdning, skog; Markhöjdmodell Nedladdning), processed, CC BY 4.0 | Aerial photo: Göteborgs Stad, processed, CC0-1.0 | Facades: photos by bigroundbaby, bjober001, danaxel, dsb, goteview, martinholmgren, nonenstyle, roadroid, thewheelhenry, tobstu via Mapillary, processed, CC BY SA 4.0",
+  "build": 1797752196,
+  "ortho": {
+   "tiles": "out/goteborg/ortho/{z}/{x}/{y}.webp",
+   "tileSize": 256,
+   "minzoom": 12,
+   "maxzoom": 18,
+   "bounds": [
+    11.89146,
+    57.678847,
+    11.9475,
+    57.708855
+   ],
+   "attribution": "Ortofoto: Göteborgs Stad, processed, CC0-1.0",
+   "build": 1797606847
+  }
+ }
+]
